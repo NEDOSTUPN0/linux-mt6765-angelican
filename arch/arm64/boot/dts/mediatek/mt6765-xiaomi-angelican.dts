@@ -7,6 +7,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
 
 #include "mt6765.dtsi"
@@ -19,6 +20,7 @@
 
 	aliases {
 		mmc0 = &mmc0;
+		mmc1 = &mmc1;
 		serial0 = &uart0;
 	};
 
@@ -262,6 +264,18 @@
 		      <0 0x9e000000 0 0x01900000>,
 		      <0 0xa0000000 0 0x1fc00000>,
 		      <0 0xc0000000 0 0x3ffff000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* SY7803 HWCE selects the fixed-current torch mode. */
+		led-0 {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&pio 150 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
 	};
 
 	/* Keep the in-cell controller powered across display sleep. */
@@ -533,6 +547,14 @@
 		};
 	};
 
+	/* Hold SY7803 HWEN inactive even when the torch is on. */
+	sy7803-flash-hog {
+		gpio-hog;
+		gpios = <151 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sy7803-flash";
+	};
+
 	touch_irq_pins: touch-irq-pins {
 		pins-irq {
 			pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
@@ -741,6 +763,23 @@
 	status = "okay";
 };
 
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc1_pins>;
+	pinctrl-1 = <&mmc1_pins>;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	cd-gpios = <&pio 1 GPIO_ACTIVE_HIGH>;
+	disable-wp;
+	max-frequency = <50000000>;
+	no-1-8-v;
+	no-mmc;
+	no-sdio;
+	vmmc-supply = <&mt6357_vmch_reg>;
+	vqmmc-supply = <&mt6357_vmc_reg>;
+	status = "okay";
+};
+
 /* As set by LK and the downstream kernel. */
 &mt6357_vemc_reg {
 	regulator-min-microvolt = <3000000>;
@@ -847,6 +886,31 @@
 			pinmux = <PINMUX_GPIO131__FUNC_AUX1_MSDC0_DSL>;
 			drive-strength = <4>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	mmc1_pins: mmc1-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO30__FUNC_MSDC1_CMD>,
+				 <PINMUX_GPIO32__FUNC_MSDC1_DAT0>,
+				 <PINMUX_GPIO34__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO33__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO31__FUNC_MSDC1_DAT3>;
+			input-enable;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO29__FUNC_MSDC1_CLK>;
+			drive-strength = <7>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cd {
+			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
+			input-enable;
+			bias-pull-up;
 		};
 	};
 };
