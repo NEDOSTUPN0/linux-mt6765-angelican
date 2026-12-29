@@ -1205,7 +1205,7 @@ static int mt6357_gauge_read_generic_capacity(struct mt6357_gauge *gauge,
 					      struct power_supply_battery_info *info,
 					      int *cap)
 {
-	int vbat, ibat = 0, temp = 250, ocv, ret;
+	int vbat, ibat = 0, temp = 250, mohm = 75, ocv, ret;
 
 	ret = mt6357_gauge_read_voltage(gauge, &vbat);
 	if (ret)
@@ -1213,8 +1213,10 @@ static int mt6357_gauge_read_generic_capacity(struct mt6357_gauge *gauge,
 	mt6357_gauge_read_current(gauge, &ibat);
 	mt6357_gauge_read_temperature(gauge, &temp);
 
-	/* Compensate for ~75 mOhm pack/meter internal resistance */
-	ocv = vbat - (ibat / 1000) * 75;
+	/* Compensate for the pack/meter resistance, ~75 mOhm unless described */
+	if (info && info->factory_internal_resistance_uohm > 0)
+		mohm = info->factory_internal_resistance_uohm / 1000;
+	ocv = vbat - (ibat / 1000) * mohm;
 	if (info && info->ocv_table[0])
 		*cap = power_supply_batinfo_ocv2cap(info, ocv, temp / 10);
 	else
@@ -1259,7 +1261,9 @@ static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *sta
 		}
 		mt6357_gauge_read_voltage(gauge, &vbat);
 		mt6357_gauge_read_current(gauge, &ibat);
-		if (vbat >= 4340000 && ibat <= 50000 && ibat > -30000)
+		if (ibat < -30000)	/* VBUS present but too weak, e.g. a PC port */
+			*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		else if (vbat >= 4340000 && ibat <= 50000)
 			*status = POWER_SUPPLY_STATUS_FULL;
 		else
 			*status = POWER_SUPPLY_STATUS_CHARGING;
