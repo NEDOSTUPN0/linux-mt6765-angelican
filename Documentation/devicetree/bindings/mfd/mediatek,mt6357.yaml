@@ -62,6 +62,18 @@ properties:
     $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml
     unevaluatedProperties: false
 
+  audio-codec:
+    type: object
+    additionalProperties: false
+    properties:
+      compatible:
+        const: mediatek,mt6357-sound
+      vaud28-supply:
+        description: 2.8 V analog supply for the audio codec.
+    required:
+      - compatible
+      - vaud28-supply
+
   gauge:
     type: object
     $ref: /schemas/power/supply/mediatek,mt6357-gauge.yaml
