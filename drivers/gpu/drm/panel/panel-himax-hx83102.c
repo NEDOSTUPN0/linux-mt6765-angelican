@@ -36,6 +36,7 @@
 #define HX83102_UNKNOWN_BE	0xbe
 #define HX83102_SETPTBA		0xbf
 #define HX83102_SETSTBA		0xc0
+#define HX83102_SETDGCLUT	0xc1
 #define HX83102_UNKNOWN_C2	0xc2
 #define HX83102_UNKNOWN_C6	0xc6
 #define HX83102_SETTCON		0xc7
@@ -67,6 +68,7 @@ struct hx83102 {
 	struct regulator *avee;
 	struct regulator *avdd;
 	struct gpio_desc *enable_gpio;
+	struct gpio_desc *bl_enable_gpio;
 };
 
 struct hx83102_panel_desc {
@@ -83,6 +85,7 @@ struct hx83102_panel_desc {
 
 	bool has_backlight;
 	unsigned long mode_flags;
+	const struct drm_panel_funcs *funcs;
 
 	int (*init)(struct hx83102 *ctx);
 };
@@ -875,6 +878,134 @@ static int waveshare_12_3_a_init(struct hx83102 *ctx)
 	return dsi_ctx.accum_err;
 };
 
+/* BOE/Xinli BC 04: program the source and gamma tables after display-on. */
+static int boe_xinli_init(struct hx83102 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETEXTC, 0x83, 0x10, 0x2d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 60);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 20);
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETEXTC, 0x83, 0x10, 0x2d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETSTBA,
+				     0x33, 0x33, 0x00, 0x00, 0x19, 0x42, 0x00, 0x08, 0x00, 0x1a, 0x1b);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPOWER,
+				     0x22, 0x44, 0x31, 0x31, 0x31, 0x42, 0x4d, 0x2f, 0x08, 0x08, 0x08);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETDISP,
+				     0x00, 0x00, 0x06, 0x40, 0x00, 0x0d, 0x20,
+				     0x3d, 0x13, 0x00, 0x00, 0x01, 0x85, 0xa0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETCYC,
+				     0x08, 0x1b, 0x08, 0x1b, 0x4c, 0x4a, 0x4c,
+				     0x4a, 0x10, 0xff, 0x03, 0x00, 0x00, 0xff);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPANEL, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETGIP0,
+				     0x06, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x3f,
+				     0x00, 0x37, 0x35, 0x0b, 0x0b, 0x00, 0x00, 0x32,
+				     0x10, 0x07, 0x00, 0x07, 0x54, 0x16, 0x4e, 0x06, 0x4e);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETGIP1,
+				     0x25, 0x24, 0x19, 0x19, 0x18, 0x18, 0x18, 0x18,
+				     0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x0f, 0x0e,
+				     0x07, 0x06, 0x0d, 0x0c, 0x05, 0x04, 0x0b, 0x0a,
+				     0x03, 0x02, 0x09, 0x08, 0x01, 0x00, 0x21, 0x20,
+				     0x21, 0x20, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+				     0x18, 0x18, 0x18, 0x18);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETGIP2,
+				     0x20, 0x21, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+				     0x19, 0x19, 0x18, 0x18, 0x18, 0x18, 0x00, 0x01,
+				     0x08, 0x09, 0x02, 0x03, 0x0a, 0x0b, 0x04, 0x05,
+				     0x0c, 0x0d, 0x06, 0x07, 0x0e, 0x0f, 0x24, 0x25,
+				     0x24, 0x25, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+				     0x18, 0x18, 0x18, 0x18);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETGIP3,
+				     0xff, 0xff, 0xff, 0xff, 0xff, 0xf0,
+				     0xff, 0xff, 0xff, 0xff, 0xff, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x03);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETGIP3,
+				     0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xa0,
+				     0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xa0,
+				     0xff, 0xff, 0xff, 0xff, 0xff, 0xf0,
+				     0xff, 0xff, 0xff, 0xff, 0xff, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETMIPI,
+				     0x70, 0x23, 0xa8, 0x83, 0xb2, 0xc0, 0xc0, 0x01,
+				     0x10, 0x00, 0x00, 0x00, 0x0d, 0x3d, 0x82, 0x77,
+				     0x04, 0x01, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPTBA,
+				     0xfc, 0x00, 0x04, 0x9c, 0xf6, 0x00, 0x51);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETCLOCK, 0x00, 0x13, 0x00, 0x02, 0x8d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETCLOCK, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETCYC,
+				     0x42, 0x00, 0xb3, 0x00, 0x33, 0x33, 0xb3, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPOWER, 0x7f, 0x03, 0xf5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETTP1,
+				     0xff, 0x10, 0x02, 0x02, 0x21, 0x21, 0x11, 0x11,
+				     0x1c, 0x13, 0x13, 0x80, 0x13, 0x80, 0x32, 0x32,
+				     0x00, 0x00, 0x00, 0x00, 0x17, 0x10, 0x68, 0x10,
+				     0x10, 0x1d, 0xb9, 0x23, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETTP1,
+				     0x02, 0x32, 0x01, 0x64, 0x10, 0x32, 0x11);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETTP1,
+				     0xff, 0x02, 0x00, 0x00, 0x00, 0x00, 0x33, 0x00,
+				     0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				     0x02, 0x01, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPCTRL, 0x20, 0x00, 0x00, 0x27);
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETTCON,
+				     0x00, 0xc2, 0x00, 0x10, 0x42, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETDGCLUT, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETDGCLUT,
+				     0x00, 0x03, 0x07, 0x0b, 0x0e, 0x12, 0x17, 0x1b,
+				     0x20, 0x24, 0x28, 0x2c, 0x30, 0x35, 0x39, 0x3d,
+				     0x42, 0x46, 0x49, 0x4e, 0x56, 0x5e, 0x66, 0x6e,
+				     0x76, 0x7e, 0x86, 0x8e, 0x96, 0x9e, 0xa6, 0xae,
+				     0xb6, 0xbd, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xed,
+				     0xf5, 0xf9, 0xfb, 0xfc, 0xfe, 0xff, 0x34, 0xe6,
+				     0x03, 0x8a, 0x5c, 0x01, 0x75, 0x63, 0xb1, 0x41,
+				     0x97, 0xc0);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETDGCLUT,
+				     0x00, 0x03, 0x07, 0x0b, 0x0e, 0x12, 0x17, 0x1b,
+				     0x1f, 0x23, 0x27, 0x2c, 0x2f, 0x34, 0x39, 0x3c,
+				     0x41, 0x45, 0x49, 0x4d, 0x55, 0x5c, 0x64, 0x6c,
+				     0x74, 0x7d, 0x84, 0x8c, 0x94, 0x9c, 0xa4, 0xac,
+				     0xb5, 0xbc, 0xc4, 0xcc, 0xd4, 0xdc, 0xe4, 0xec,
+				     0xf4, 0xf8, 0xfa, 0xfc, 0xfe, 0xff, 0x24, 0xe1,
+				     0xa9, 0xd3, 0xa0, 0x3b, 0xde, 0xbb, 0x17, 0xae,
+				     0x54, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x03);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETDGCLUT,
+				     0x00, 0x03, 0x06, 0x09, 0x0c, 0x0f, 0x14, 0x19,
+				     0x1d, 0x21, 0x25, 0x2a, 0x2d, 0x32, 0x36, 0x3a,
+				     0x3f, 0x43, 0x46, 0x4a, 0x52, 0x5a, 0x61, 0x69,
+				     0x71, 0x79, 0x81, 0x89, 0x90, 0x98, 0xa0, 0xa8,
+				     0xb0, 0xb8, 0xbf, 0xc7, 0xcf, 0xd8, 0xe0, 0xe8,
+				     0xf0, 0xf5, 0xf7, 0xfa, 0xfc, 0xff, 0x16, 0xa4,
+				     0x68, 0xc9, 0x5e, 0x9f, 0xb8, 0xb9, 0xcb, 0xd6,
+				     0xdc, 0x40);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPWM, 0x04, 0x0e, 0xef, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x00);
+	mipi_dsi_msleep(&dsi_ctx, 5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x2c);
+
+	return dsi_ctx.accum_err;
+}
+
 static const struct drm_display_mode starry_mode = {
 	.clock = 162680,
 	.hdisplay = 1200,
@@ -1189,6 +1320,131 @@ static const struct drm_panel_funcs hx83102_drm_funcs = {
 	.get_orientation = hx83102_get_orientation,
 };
 
+static int boe_xinli_prepare(struct drm_panel *panel)
+{
+	struct hx83102 *ctx = panel_to_hx83102(panel);
+	int ret;
+
+	/* LK hands over a lit panel. Blank it before pulsing the shared reset. */
+	gpiod_set_value_cansleep(ctx->bl_enable_gpio, 0);
+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+	ret = regulator_enable(ctx->pp1800);
+	if (ret)
+		return ret;
+
+	usleep_range(1000, 1500);
+	ret = regulator_enable(ctx->avdd);
+	if (ret)
+		goto disable_io;
+	usleep_range(2000, 2500);
+	ret = regulator_enable(ctx->avee);
+	if (ret)
+		goto disable_avdd;
+
+	/* Restore both bias selectors after ENP and ENN have come up. */
+	ret = regulator_sync_voltage(ctx->avdd);
+	if (ret)
+		goto disable_avee;
+	ret = regulator_sync_voltage(ctx->avee);
+	if (ret)
+		goto disable_avee;
+	usleep_range(1000, 1500);
+
+	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
+	usleep_range(5000, 5500);
+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+	usleep_range(1000, 1500);
+	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
+	msleep(60);
+
+	ret = boe_xinli_init(ctx);
+	if (!ret)
+		return 0;
+
+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
+disable_avee:
+	regulator_disable(ctx->avee);
+	usleep_range(2000, 2500);
+disable_avdd:
+	regulator_disable(ctx->avdd);
+disable_io:
+	regulator_disable(ctx->pp1800);
+	return ret;
+}
+
+static int boe_xinli_disable(struct drm_panel *panel)
+{
+	struct hx83102 *ctx = panel_to_hx83102(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 70);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETEXTC, 0x83, 0x10, 0x2d);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83102_SETPOWER, 0x01);
+	mipi_dsi_msleep(&dsi_ctx, 5);
+
+	return dsi_ctx.accum_err;
+}
+
+static int boe_xinli_unprepare(struct drm_panel *panel)
+{
+	struct hx83102 *ctx = panel_to_hx83102(panel);
+
+	/* Leave reset high for the in-cell touch controller. */
+	regulator_disable(ctx->avee);
+	usleep_range(2000, 2500);
+	regulator_disable(ctx->avdd);
+	regulator_disable(ctx->pp1800);
+
+	return 0;
+}
+
+static const struct drm_panel_funcs boe_xinli_funcs = {
+	.prepare = boe_xinli_prepare,
+	.disable = boe_xinli_disable,
+	.unprepare = boe_xinli_unprepare,
+	.get_modes = hx83102_get_modes,
+	.get_orientation = hx83102_get_orientation,
+};
+
+static const struct drm_display_mode boe_xinli_mode = {
+	/* 277 MHz DDR clock, four lanes, RGB888. */
+	.clock = 277000 * 2 * 4 / 24,
+	.hdisplay = 720,
+	.hsync_start = 720 + 50,
+	.hsync_end = 720 + 50 + 44,
+	.htotal = 720 + 50 + 44 + 50,
+	.vdisplay = 1600,
+	.vsync_start = 1600 + 42,
+	.vsync_end = 1600 + 42 + 2,
+	.vtotal = 1600 + 42 + 2 + 16,
+};
+
+static const struct hx83102_panel_desc boe_xinli_desc = {
+	.modes = &boe_xinli_mode,
+	.size = { .width_mm = 68, .height_mm = 151 },
+	.funcs = &boe_xinli_funcs,
+	.has_backlight = true,
+};
+
+static int boe_xinli_bl_update_status(struct backlight_device *bl)
+{
+	struct hx83102 *ctx = bl_get_data(bl);
+	u16 brightness = backlight_get_brightness(bl);
+	int ret;
+
+	gpiod_set_value_cansleep(ctx->bl_enable_gpio, !!brightness);
+	ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+	if (ret < 0)
+		gpiod_set_value_cansleep(ctx->bl_enable_gpio, 0);
+
+	return ret;
+}
+
+static const struct backlight_ops boe_xinli_bl_ops = {
+	.update_status = boe_xinli_bl_update_status,
+};
+
 static int hx83102_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
@@ -1229,14 +1485,29 @@ static const struct backlight_ops hx83102_bl_ops = {
 };
 
 static struct backlight_device *
-hx83102_create_dcs_backlight(struct mipi_dsi_device *dsi)
+hx83102_create_dcs_backlight(struct hx83102 *ctx)
 {
+	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
-	const struct backlight_properties props = {
+	struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
 		.brightness = 4095,
 		.max_brightness = 4095,
 	};
+
+	if (ctx->desc == &boe_xinli_desc) {
+		ctx->bl_enable_gpio = devm_gpiod_get_optional(dev, "backlight-enable",
+							     GPIOD_OUT_HIGH);
+		if (IS_ERR(ctx->bl_enable_gpio))
+			return ERR_CAST(ctx->bl_enable_gpio);
+
+		/* The stock driver caps PWM at 72% of its 11-bit input range. */
+		props.max_brightness = (2047 * 72 / 100) << 1;
+		props.brightness = props.max_brightness / 2;
+		props.power = BACKLIGHT_POWER_OFF;
+		return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+						      &boe_xinli_bl_ops, &props);
+	}
 
 	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
 					      &hx83102_bl_ops, &props);
@@ -1259,7 +1530,17 @@ static int hx83102_panel_add(struct hx83102 *ctx)
 	if (IS_ERR(ctx->pp1800))
 		return PTR_ERR(ctx->pp1800);
 
-	ctx->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	if (ctx->desc == &boe_xinli_desc) {
+		err = regulator_set_voltage(ctx->avdd, 5900000, 5900000);
+		if (err)
+			return dev_err_probe(dev, err, "Failed to set AVDD\n");
+		err = regulator_set_voltage(ctx->avee, 5900000, 5900000);
+		if (err)
+			return dev_err_probe(dev, err, "Failed to set AVEE\n");
+	}
+
+	ctx->enable_gpio = devm_gpiod_get(dev, "enable", ctx->desc == &boe_xinli_desc ?
+					  GPIOD_OUT_HIGH : GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio), "Cannot get enable GPIO\n");
 
@@ -1275,14 +1556,11 @@ static int hx83102_panel_add(struct hx83102 *ctx)
 
 	/* Use DSI-based backlight as fallback if available */
 	if (ctx->desc->has_backlight && !ctx->base.backlight) {
-		ctx->base.backlight = hx83102_create_dcs_backlight(ctx->dsi);
+		ctx->base.backlight = hx83102_create_dcs_backlight(ctx);
 		if (IS_ERR(ctx->base.backlight))
 			return dev_err_probe(dev, PTR_ERR(ctx->base.backlight),
 					     "Failed to create backlight\n");
 	}
-
-	ctx->base.funcs = &hx83102_drm_funcs;
-	ctx->base.dev = &ctx->dsi->dev;
 
 	drm_panel_add(&ctx->base);
 
@@ -1295,13 +1573,13 @@ static int hx83102_probe(struct mipi_dsi_device *dsi)
 	int ret;
 	const struct hx83102_panel_desc *desc;
 
+	desc = of_device_get_match_data(&dsi->dev);
 	ctx = devm_drm_panel_alloc(&dsi->dev, __typeof(*ctx), base,
-				   &hx83102_drm_funcs, DRM_MODE_CONNECTOR_DSI);
+				   desc->funcs ?: &hx83102_drm_funcs, DRM_MODE_CONNECTOR_DSI);
 
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	desc = of_device_get_match_data(&dsi->dev);
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	if (desc->mode_flags)
@@ -1362,6 +1640,9 @@ static const struct of_device_id hx83102_of_match[] = {
 	},
 	{ .compatible = "waveshare,12.3-dsi-touch-a",
 	  .data = &waveshare_12_3_inch_a_desc
+	},
+	{ .compatible = "xiaomi,angelican-hx83102d-boe-xinli",
+	  .data = &boe_xinli_desc
 	},
 	{ /* sentinel */ }
 };
