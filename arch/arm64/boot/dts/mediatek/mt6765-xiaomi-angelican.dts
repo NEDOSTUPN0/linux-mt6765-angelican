@@ -275,6 +275,15 @@
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+
+	/*
+	 * Hold Power for 8 s (encoded as 0) to reset the phone in hardware. The
+	 * driver switches this off by default, which leaves no way out of a hang.
+	 */
+	keys {
+		mediatek,long-press-mode = <1>;
+		power-off-time-sec = <0>;
+	};
 };
 
 &cpu0 {
