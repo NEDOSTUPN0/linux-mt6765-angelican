@@ -1554,9 +1554,44 @@ static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 	return 0;
 }
 
+static int bq256xx_read_battery_limits(struct bq256xx_device *bq)
+{
+	const struct bq256xx_chip_info *chip = bq->chip_info;
+	struct bq256xx_init_data *init = &bq->init_data;
+	struct power_supply_battery_info *info;
+	int ret;
+
+	init->ichg_max = chip->bq256xx_max_ichg;
+	init->vbatreg_max = chip->bq256xx_max_vbatreg;
+	init->iprechg = chip->bq256xx_def_iprechg;
+	init->iterm = chip->bq256xx_def_iterm;
+
+	ret = power_supply_get_battery_info(bq->charger, &info);
+	if (ret && ret != -ENOENT && ret != -ENODEV)
+		return ret;
+
+	if (!ret) {
+		if (info->constant_charge_current_max_ua > 0)
+			init->ichg_max = min_t(u32, init->ichg_max,
+					       info->constant_charge_current_max_ua);
+		if (info->constant_charge_voltage_max_uv > 0)
+			init->vbatreg_max = min_t(u32, init->vbatreg_max,
+						  info->constant_charge_voltage_max_uv);
+		if (info->precharge_current_ua > 0)
+			init->iprechg = info->precharge_current_ua;
+		if (info->charge_term_current_ua > 0)
+			init->iterm = info->charge_term_current_ua;
+		power_supply_put_battery_info(bq->charger, info);
+	}
+
+	init->ichg = min_t(u32, init->ichg_max, chip->bq256xx_def_ichg);
+	init->vbatreg = min_t(u32, init->vbatreg_max, chip->bq256xx_def_vbatreg);
+
+	return 0;
+}
+
 static int bq256xx_hw_init(struct bq256xx_device *bq)
 {
-	struct power_supply_battery_info *bat_info;
 	int wd_reg_val = BQ256XX_WATCHDOG_DIS;
 	int ret = 0;
 	int i;
@@ -1577,38 +1612,6 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 	if (ret)
 		return ret;
 
-	ret = power_supply_get_battery_info(bq->charger, &bat_info);
-	if (ret == -ENOMEM)
-		return ret;
-
-	if (ret) {
-		dev_warn(bq->dev, "battery info missing, default values will be applied\n");
-
-		bat_info->constant_charge_current_max_ua =
-				bq->chip_info->bq256xx_def_ichg;
-
-		bat_info->constant_charge_voltage_max_uv =
-				bq->chip_info->bq256xx_def_vbatreg;
-
-		bat_info->precharge_current_ua =
-				bq->chip_info->bq256xx_def_iprechg;
-
-		bat_info->charge_term_current_ua =
-				bq->chip_info->bq256xx_def_iterm;
-
-		bq->init_data.ichg_max =
-				bq->chip_info->bq256xx_max_ichg;
-
-		bq->init_data.vbatreg_max =
-				bq->chip_info->bq256xx_max_vbatreg;
-	} else {
-		bq->init_data.ichg_max =
-			bat_info->constant_charge_current_max_ua;
-
-		bq->init_data.vbatreg_max =
-			bat_info->constant_charge_voltage_max_uv;
-	}
-
 	ret = bq->chip_info->bq256xx_set_vindpm(bq, bq->init_data.vindpm);
 	if (ret)
 		return ret;
@@ -1617,23 +1620,19 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 	if (ret)
 		return ret;
 
-	ret = bq->chip_info->bq256xx_set_ichg(bq,
-				bq->chip_info->bq256xx_def_ichg);
+	ret = bq->chip_info->bq256xx_set_ichg(bq, bq->init_data.ichg);
 	if (ret)
 		return ret;
 
-	ret = bq->chip_info->bq256xx_set_iprechg(bq,
-				bat_info->precharge_current_ua);
+	ret = bq->chip_info->bq256xx_set_iprechg(bq, bq->init_data.iprechg);
 	if (ret)
 		return ret;
 
-	ret = bq->chip_info->bq256xx_set_vbatreg(bq,
-				bq->chip_info->bq256xx_def_vbatreg);
+	ret = bq->chip_info->bq256xx_set_vbatreg(bq, bq->init_data.vbatreg);
 	if (ret)
 		return ret;
 
-	ret = bq->chip_info->bq256xx_set_iterm(bq,
-				bat_info->charge_term_current_ua);
+	ret = bq->chip_info->bq256xx_set_iterm(bq, bq->init_data.iterm);
 	if (ret)
 		return ret;
 
@@ -1642,8 +1641,6 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 		if (ret)
 			return ret;
 	}
-
-	power_supply_put_battery_info(bq->charger, bat_info);
 
 	return 0;
 }
@@ -1731,6 +1728,10 @@ static int bq256xx_probe(struct i2c_client *client)
 		dev_err(dev, "Failed to register power supply\n");
 		return ret;
 	}
+
+	ret = bq256xx_read_battery_limits(bq);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot read battery limits\n");
 
 	/* Register after the power supplies so devm runs it first. */
 	ret = devm_add_action_or_reset(dev, bq256xx_charger_reset, bq);
