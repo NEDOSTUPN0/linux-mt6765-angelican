@@ -1247,9 +1247,15 @@ static bool mt6357_gauge_vbus_online(struct mt6357_gauge *gauge)
 	return vbus_uv >= 2500000;
 }
 
-static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *status)
+static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge,
+					    struct power_supply_battery_info *info,
+					    int *status)
 {
-	int ibat = 0, vbat = 0;
+	int ibat = 0, vbat = 0, full_uv = 4340000;
+
+	/* A terminated pack relaxes a little below the charge voltage. */
+	if (info && info->constant_charge_voltage_max_uv > 0)
+		full_uv = info->constant_charge_voltage_max_uv - 100000;
 
 	if (gauge->charger)
 		return mt6357_gauge_read_status(gauge, status);
@@ -1263,7 +1269,7 @@ static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *sta
 		mt6357_gauge_read_current(gauge, &ibat);
 		if (ibat < -30000)	/* VBUS present but too weak, e.g. a PC port */
 			*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
-		else if (vbat >= 4340000 && ibat <= 50000)
+		else if (vbat >= full_uv && ibat <= 50000)
 			*status = POWER_SUPPLY_STATUS_FULL;
 		else
 			*status = POWER_SUPPLY_STATUS_CHARGING;
@@ -1277,7 +1283,7 @@ static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *sta
 	mt6357_gauge_read_voltage(gauge, &vbat);
 	if (ibat > 50000)
 		*status = POWER_SUPPLY_STATUS_CHARGING;
-	else if (vbat >= 4340000 && ibat > -30000)
+	else if (vbat >= full_uv && ibat > -30000)
 		*status = POWER_SUPPLY_STATUS_FULL;
 	else
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
@@ -1360,7 +1366,7 @@ static int mt6357_gauge_get_property(struct power_supply *psy,
 #endif
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		return mt6357_gauge_read_generic_status(gauge, &val->intval);
+		return mt6357_gauge_read_generic_status(gauge, psy->battery_info, &val->intval);
 	case POWER_SUPPLY_PROP_PRESENT:
 		return mt6357_gauge_read_present(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
