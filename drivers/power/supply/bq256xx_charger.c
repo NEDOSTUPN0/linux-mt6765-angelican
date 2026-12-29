@@ -16,6 +16,9 @@
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/acpi.h>
+#include <linux/of.h>
+#include <linux/pm.h>
+#include <linux/workqueue.h>
 
 #define BQ256XX_MANUFACTURER "Texas Instruments"
 
@@ -73,6 +76,10 @@
 #define BQ25618_VBATREG_THRESH_uV	4300000
 
 #define BQ256XX_CHG_CONFIG_MASK		BIT(4)
+#define BQ256XX_OTG_CONFIG		BIT(5)
+#define BQ256XX_WD_RST			BIT(6)
+#define BQ256XX_EN_TERM			BIT(7)
+#define BQ256XX_EN_TIMER		BIT(3)
 #define BQ256XX_CHG_CONFIG_BIT_SHIFT	4
 
 #define BQ256XX_ITERM_MASK		GENMASK(3, 0)
@@ -142,6 +149,7 @@
 
 #define BQ256XX_NUM_WD_VAL	4
 #define BQ256XX_WATCHDOG_MASK	GENMASK(5, 4)
+#define BQ256XX_WATCHDOG_80S	BIT(5)
 #define BQ256XX_WATCHDOG_MAX	1600000
 #define BQ256XX_WATCHDOG_DIS	0
 #define BQ256XX_WDT_BIT_SHIFT	4
@@ -225,6 +233,8 @@ enum bq256xx_id {
  * @chip_info: device variant information
  * @state: device status and faults
  * @watchdog_timer: watchdog timer value in milliseconds
+ * @monitor: periodic limit and watchdog maintenance on Angelican
+ * @angelican: use the verified PN8 charger profile
  */
 struct bq256xx_device {
 	struct i2c_client *client;
@@ -246,6 +256,8 @@ struct bq256xx_device {
 	const struct bq256xx_chip_info *chip_info;
 	struct bq256xx_state state;
 	int watchdog_timer;
+	struct delayed_work monitor;
+	bool angelican;
 };
 
 /**
@@ -1539,13 +1551,27 @@ static const struct bq256xx_chip_info bq256xx_chip_info_tbl[] = {
 static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 		struct power_supply_config *psy_cfg, struct device *dev)
 {
-	bq->charger = devm_power_supply_register(bq->dev,
-						 &bq256xx_power_supply_desc,
-						 psy_cfg);
+	const struct power_supply_desc *desc = &bq256xx_power_supply_desc;
+	struct power_supply_desc *readonly;
+
+	if (bq->angelican) {
+		readonly = devm_kmemdup(dev, desc, sizeof(*desc), GFP_KERNEL);
+		if (!readonly)
+			return -ENOMEM;
+		readonly->set_property = NULL;
+		readonly->property_is_writeable = NULL;
+		desc = readonly;
+	}
+
+	bq->charger = devm_power_supply_register(bq->dev, desc, psy_cfg);
 	if (IS_ERR(bq->charger)) {
 		dev_err(dev, "power supply register charger failed\n");
 		return PTR_ERR(bq->charger);
 	}
+
+	/* The MT6357 gauge owns the battery supply. */
+	if (bq->angelican)
+		return 0;
 
 	bq->battery = devm_power_supply_register(bq->dev,
 						      &bq256xx_battery_desc,
@@ -1570,10 +1596,21 @@ static int bq256xx_read_battery_limits(struct bq256xx_device *bq)
 	init->iterm = chip->bq256xx_def_iterm;
 
 	ret = power_supply_get_battery_info(bq->charger, &info);
+	if (bq->angelican && ret)
+		return ret;
 	if (ret && ret != -ENOENT && ret != -ENODEV)
 		return ret;
 
 	if (!ret) {
+		if (bq->angelican &&
+		    (info->constant_charge_current_max_ua <= 0 ||
+		     info->constant_charge_voltage_max_uv < BQ2560X_VBATREG_MIN_uV ||
+		     info->precharge_current_ua < BQ256XX_IPRECHG_MIN_uA ||
+		     info->charge_term_current_ua < BQ256XX_ITERM_MIN_uA)) {
+			power_supply_put_battery_info(bq->charger, info);
+			return -EINVAL;
+		}
+
 		if (info->constant_charge_current_max_ua > 0)
 			init->ichg_max = min_t(u32, init->ichg_max,
 					       info->constant_charge_current_max_ua);
@@ -1648,6 +1685,183 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 	return 0;
 }
 
+/* PN8 rev 1 uses the BQ25601 field layout, but not its reset values. */
+static int bq25601_check_limits(struct bq256xx_device *bq)
+{
+	const struct bq256xx_init_data *init = &bq->init_data;
+	const struct {
+		int (*read)(struct bq256xx_device *);
+		u32 expected;
+	} limits[] = {
+		{ bq256xx_get_input_curr_lim, init->iindpm },
+		{ bq256xx_get_input_volt_lim, init->vindpm },
+		{ bq256xx_get_ichg_curr, init->ichg },
+		{ bq2560x_get_chrg_volt, init->vbatreg },
+		{ bq256xx_get_prechrg_curr, init->iprechg },
+		{ bq256xx_get_term_curr, init->iterm },
+	};
+	unsigned int timer;
+	int i, ret;
+
+	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_CONTROL_1, &timer);
+	if (ret)
+		return ret;
+
+	if ((timer & (BQ256XX_EN_TERM | BQ256XX_EN_TIMER | BQ256XX_WATCHDOG_MASK)) !=
+	    (BQ256XX_EN_TERM | BQ256XX_EN_TIMER | BQ256XX_WATCHDOG_80S))
+		return -ERANGE;
+
+	for (i = 0; i < ARRAY_SIZE(limits); i++) {
+		ret = limits[i].read(bq);
+		if (ret < 0)
+			return ret;
+		if (ret != limits[i].expected)
+			return -ERANGE;
+	}
+
+	return 0;
+}
+
+static int bq25601_start(struct bq256xx_device *bq)
+{
+	int ret;
+
+	ret = bq256xx_set_input_curr_lim(bq, bq->init_data.iindpm);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG, 0);
+	if (ret)
+		return ret;
+
+	ret = bq256xx_hw_init(bq);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_1,
+				 BQ256XX_EN_TERM | BQ256XX_EN_TIMER,
+				 BQ256XX_EN_TERM | BQ256XX_EN_TIMER);
+	if (ret)
+		return ret;
+
+	ret = bq25601_check_limits(bq);
+	if (ret)
+		return ret;
+
+	return regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG | BQ256XX_WD_RST,
+				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_WD_RST);
+}
+
+static void bq25601_monitor(struct work_struct *work)
+{
+	struct bq256xx_device *bq = container_of(to_delayed_work(work),
+						struct bq256xx_device, monitor);
+	int ret;
+
+	/* A new input can change IINDPM; a watchdog timeout resets limits. */
+	ret = bq25601_check_limits(bq);
+	if (ret == -ERANGE)
+		ret = bq25601_start(bq);
+	else if (!ret)
+		ret = regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+					BQ256XX_WD_RST | BQ256XX_OTG_CONFIG, BQ256XX_WD_RST);
+	if (ret)
+		dev_err_ratelimited(bq->dev, "Charger maintenance failed: %d\n", ret);
+
+	bq256xx_irq_handler_thread(0, bq);
+	schedule_delayed_work(&bq->monitor, msecs_to_jiffies(2000));
+}
+
+/* Stop charging before the host loses the ability to service the watchdog. */
+static int bq25601_pause(struct bq256xx_device *bq)
+{
+	unsigned int ctrl;
+	int ret;
+
+	cancel_delayed_work_sync(&bq->monitor);
+	ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG, 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_CONTROL_0, &ctrl);
+	if (ret)
+		return ret;
+	if (ctrl & (BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG))
+		return -EIO;
+
+	return regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_1,
+				  BQ256XX_WATCHDOG_MASK, 0);
+}
+
+static void bq25601_stop(void *data)
+{
+	struct bq256xx_device *bq = data;
+
+	if (bq25601_pause(bq))
+		dev_warn(bq->dev, "Could not stop charging\n");
+}
+
+static int bq256xx_suspend(struct device *dev)
+{
+	struct bq256xx_device *bq = dev_get_drvdata(dev);
+	int ret;
+
+	if (!bq->angelican)
+		return 0;
+
+	ret = bq25601_pause(bq);
+	if (ret) {
+		bq25601_start(bq);
+		schedule_delayed_work(&bq->monitor, 0);
+	}
+	return ret;
+}
+
+static int bq256xx_resume(struct device *dev)
+{
+	struct bq256xx_device *bq = dev_get_drvdata(dev);
+
+	if (bq->angelican)
+		schedule_delayed_work(&bq->monitor, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(bq256xx_pm_ops, bq256xx_suspend, bq256xx_resume);
+
+static void bq256xx_shutdown(struct i2c_client *client)
+{
+	struct bq256xx_device *bq = i2c_get_clientdata(client);
+
+	if (bq->angelican)
+		bq25601_stop(bq);
+}
+
+static int bq25601_monitor_init(struct bq256xx_device *bq)
+{
+	const struct bq256xx_init_data *init = &bq->init_data;
+	int ret;
+
+	if (bq->watchdog_timer != 80000 || init->iindpm != 500000 ||
+	    init->vindpm != 4500000 || init->ichg > 480000 ||
+	    init->vbatreg > 4400000 || init->iprechg > 180000 || init->iterm > 240000)
+		return -EINVAL;
+
+	INIT_DELAYED_WORK(&bq->monitor, bq25601_monitor);
+	ret = devm_add_action_or_reset(bq->dev, bq25601_stop, bq);
+	if (ret)
+		return ret;
+
+	ret = bq25601_start(bq);
+	if (ret)
+		return ret;
+
+	schedule_delayed_work(&bq->monitor, 0);
+	return 0;
+}
+
 static int bq256xx_parse_dt(struct bq256xx_device *bq,
 		struct power_supply_config *psy_cfg, struct device *dev)
 {
@@ -1688,6 +1902,7 @@ static int bq256xx_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	struct bq256xx_device *bq;
 	struct power_supply_config psy_cfg = { };
+	unsigned int part;
 
 	int ret;
 
@@ -1711,6 +1926,18 @@ static int bq256xx_probe(struct i2c_client *client)
 		return PTR_ERR(bq->regmap);
 	}
 
+	bq->angelican = bq->chip_info->model_id == BQ25601 &&
+			of_machine_is_compatible("xiaomi,angelican");
+	if (bq->angelican) {
+		/* LK leaves live settings which differ from the TI POR table. */
+		regcache_cache_bypass(bq->regmap, true);
+		ret = regmap_read(bq->regmap, BQ256XX_PART_INFORMATION, &part);
+		if (ret)
+			return dev_err_probe(dev, ret, "Cannot read charger ID\n");
+		if (client->addr != 0x6b || part != 0x41)
+			return dev_err_probe(dev, -ENODEV, "Unexpected charger ID %#x\n", part);
+	}
+
 	i2c_set_clientdata(client, bq);
 
 	ret = bq256xx_parse_dt(bq, &psy_cfg, dev);
@@ -1718,13 +1945,6 @@ static int bq256xx_probe(struct i2c_client *client)
 		dev_err(dev, "Failed to read device tree properties%d\n", ret);
 		return ret;
 	}
-
-	INIT_WORK(&bq->usb_work, bq256xx_usb_work);
-	bq->usb_nb.notifier_call = bq256xx_usb_notifier;
-
-	/* OTG reporting */
-	bq->usb2_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB2);
-	bq->usb3_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB3);
 
 	ret = bq256xx_power_supply_init(bq, &psy_cfg, dev);
 	if (ret) {
@@ -1735,6 +1955,21 @@ static int bq256xx_probe(struct i2c_client *client)
 	ret = bq256xx_read_battery_limits(bq);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot read battery limits\n");
+
+	/* Never reset this part to unverified defaults on probe failure or unbind. */
+	if (bq->angelican) {
+		ret = bq25601_monitor_init(bq);
+		if (ret)
+			return dev_err_probe(dev, ret, "Cannot start supervised charging\n");
+		return 0;
+	}
+
+	INIT_WORK(&bq->usb_work, bq256xx_usb_work);
+	bq->usb_nb.notifier_call = bq256xx_usb_notifier;
+
+	/* OTG reporting */
+	bq->usb2_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB2);
+	bq->usb3_phy = devm_usb_get_phy(dev, USB_PHY_TYPE_USB3);
 
 	/* Register after the power supplies so devm runs it first. */
 	ret = devm_add_action_or_reset(dev, bq256xx_charger_reset, bq);
@@ -1805,10 +2040,12 @@ MODULE_DEVICE_TABLE(acpi, bq256xx_acpi_match);
 static struct i2c_driver bq256xx_driver = {
 	.driver = {
 		.name = "bq256xx-charger",
+		.pm = pm_sleep_ptr(&bq256xx_pm_ops),
 		.of_match_table = bq256xx_of_match,
 		.acpi_match_table = bq256xx_acpi_match,
 	},
 	.probe = bq256xx_probe,
+	.shutdown = bq256xx_shutdown,
 	.id_table = bq256xx_i2c_ids,
 };
 module_i2c_driver(bq256xx_driver);
