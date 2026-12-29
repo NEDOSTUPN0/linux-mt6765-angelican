@@ -328,8 +328,8 @@
 
 /*
  * Open drm/imagination driver instead of the vendor DDK. LK leaves the PLL at
- * 460 MHz with vcore at 0.8 V; the downstream kernel runs 680 MHz at the same
- * voltage on this chip bin, so the voltage is left alone.
+ * 460 MHz with vcore at 0.8 V. The downstream kernel runs 680 MHz at the same
+ * voltage on this chip bin (eFuse segment 4); other bins may not take it.
  */
 &gpu {
 	compatible = "mediatek,mt6765-gpu", "img,img-rogue";
@@ -340,7 +340,7 @@
 	clock-names = "core";
 	assigned-clocks = <&topckgen CLK_TOP_MFG_SEL>, <&apmixed CLK_APMIXED_MFGPLL>;
 	assigned-clock-parents = <&topckgen CLK_TOP_MFGPLL>;
-	assigned-clock-rates = <0>, <450000000>;
+	assigned-clock-rates = <0>, <680000000>;
 	power-domains = <&spm MT6765_POWER_DOMAIN_MFG_CORE0>;
 	/delete-property/ power-domain-names;
 	status = "okay";
@@ -564,6 +564,12 @@
 		touchscreen-size-x = <720>;
 		touchscreen-size-y = <1600>;
 	};
+};
+
+/* LPDDR4X-3200, dram_type 3: the downstream kernel logs spmfw_idx 1 here. */
+&spm_sleep {
+	mediatek,spmfw-idx = <1>;
+	status = "okay";
 };
 
 &uart0 {
