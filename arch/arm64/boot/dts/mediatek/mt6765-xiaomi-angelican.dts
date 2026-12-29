@@ -21,6 +21,11 @@
 		serial0 = &uart0;
 	};
 
+	speaker_amp: audio-amplifier {
+		compatible = "gpio-audio-amp-mono";
+		enable-gpios = <&pio 153 GPIO_ACTIVE_HIGH>;
+	};
+
 	chosen {
 		bootargs = "console=ttyS0,921600n1 console=tty0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused cpuidle.off=1 loglevel=7 panic=10 mmcblk.force_read_only=1";
 		#address-cells = <2>;
@@ -279,6 +284,23 @@
 			alloc-ranges = <0 0x40000000 0 0x80000000>;
 		};
 	};
+
+	sound {
+		compatible = "mediatek,mt6765-mt6357-sound";
+		model = "xiaomi-angelican";
+		mediatek,platform = <&afe>;
+		mediatek,speaker-amplifier = <&speaker_amp>;
+		pinctrl-names = "aud_mosi_off", "aud_mosi_on",
+				"aud_miso_off", "aud_miso_on";
+		pinctrl-0 = <&aud_mosi_off_pins>;
+		pinctrl-1 = <&aud_mosi_on_pins>;
+		pinctrl-2 = <&aud_miso_off_pins>;
+		pinctrl-3 = <&aud_miso_on_pins>;
+	};
+};
+
+&afe {
+	status = "okay";
 };
 
 &dsi {
@@ -343,6 +365,50 @@
 };
 
 &pio {
+	aud_miso_off_pins: aud-miso-off-pins {
+		pins-clk {
+			pinmux = <PINMUX_GPIO140__FUNC_GPIO140>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO142__FUNC_GPIO142>,
+				 <PINMUX_GPIO143__FUNC_GPIO143>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_miso_on_pins: aud-miso-on-pins {
+		pins-aud {
+			pinmux = <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <PINMUX_GPIO141__FUNC_AUD_SYNC_MISO>,
+				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
+		};
+	};
+
+	aud_mosi_off_pins: aud-mosi-off-pins {
+		pins-clk {
+			pinmux = <PINMUX_GPIO136__FUNC_GPIO136>;
+		};
+
+		pins-data {
+			pinmux = <PINMUX_GPIO138__FUNC_GPIO138>,
+				 <PINMUX_GPIO139__FUNC_GPIO139>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_mosi_on_pins: aud-mosi-on-pins {
+		pins-aud {
+			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>,
+				 <PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI>,
+				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
+				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>;
+		};
+	};
+
 	i2c6_pins: i2c6-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
@@ -415,6 +481,11 @@
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+
+	audio-codec {
+		compatible = "mediatek,mt6357-sound";
+		vaud28-supply = <&mt6357_vaud28_reg>;
+	};
 
 	/*
 	 * Hold Power for 8 s (encoded as 0) to reset the phone in hardware. The
