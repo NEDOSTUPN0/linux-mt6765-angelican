@@ -334,6 +334,13 @@
 	status = "okay";
 };
 
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+};
+
 &i2c6 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c6_pins>;
@@ -406,6 +413,14 @@
 				 <PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI>,
 				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
 				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>;
+		};
+	};
+
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
+				 <PINMUX_GPIO51__FUNC_SDA3>;
+			input-enable;
 		};
 	};
 
