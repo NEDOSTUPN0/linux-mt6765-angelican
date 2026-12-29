@@ -22,7 +22,17 @@
 #include <linux/firmware.h>
 #include <linux/math.h>
 #include <linux/minmax.h>
+#include <linux/moduleparam.h>
 #include <linux/sizes.h>
+
+static int pvr_active_pm_ms = -1;
+module_param_named(active_pm_ms, pvr_active_pm_ms, int, 0444);
+
+static bool pvr_fw_disable_clkgating;
+module_param_named(fw_disable_clkgating, pvr_fw_disable_clkgating, bool, 0444);
+
+static bool pvr_fw_dm_overlap_disable;
+module_param_named(fw_dm_overlap_disable, pvr_fw_dm_overlap_disable, bool, 0444);
 
 #define FW_MAX_SUPPORTED_MAJOR_VERSION 1
 
@@ -418,8 +428,12 @@ fw_sysdata_init(void *cpu_ptr, void *priv)
 
 	WARN_ON(PVR_FEATURE_VALUE(pvr_dev, slc_size_in_kilobytes, &slc_size_in_kilobytes));
 
-	if (slc_size_in_kilobytes < ROGUE_FWIF_SLC_MIN_SIZE_FOR_DM_OVERLAP_KB)
+	if (slc_size_in_kilobytes < ROGUE_FWIF_SLC_MIN_SIZE_FOR_DM_OVERLAP_KB ||
+	    pvr_fw_dm_overlap_disable)
 		config_flags |= ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP;
+
+	if (pvr_fw_disable_clkgating)
+		config_flags |= ROGUE_FWIF_INICFG_DISABLE_CLKGATING_EN;
 
 	fwif_sysdata->config_flags = config_flags;
 }
@@ -434,8 +448,13 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
 	WARN_ON(!clock_speed_hz);
 
 	runtime_cfg->core_clock_speed = clock_speed_hz;
-	runtime_cfg->active_pm_latency_ms = 0;
-	runtime_cfg->active_pm_latency_persistant = true;
+	if (pvr_active_pm_ms >= 0) {
+		runtime_cfg->active_pm_latency_ms = pvr_active_pm_ms;
+		runtime_cfg->active_pm_latency_persistant = (pvr_active_pm_ms > 0);
+	} else {
+		runtime_cfg->active_pm_latency_ms = 50;
+		runtime_cfg->active_pm_latency_persistant = true;
+	}
 	WARN_ON(PVR_FEATURE_VALUE(pvr_dev, num_clusters,
 				  &runtime_cfg->default_dusts_num_init) != 0);
 

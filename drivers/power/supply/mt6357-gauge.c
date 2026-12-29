@@ -122,6 +122,10 @@ struct mt6357_gauge {
 	struct iio_channel *voltage;
 	struct iio_channel *thermistor;
 	struct iio_channel *reference;
+	struct iio_channel *vcdt;
+	struct power_supply *usb_psy;
+	struct delayed_work vbus_work;
+	bool vbus_online;
 	struct mt6357_thermistor_point *table;
 	unsigned int num_points;
 	u32 pullup_ohms;
@@ -1175,6 +1179,159 @@ static int mt6357_gauge_read_health(struct mt6357_gauge *gauge,
 }
 #endif
 
+static int mt6357_gauge_read_generic_health(struct mt6357_gauge *gauge,
+					    const struct power_supply_battery_info *info,
+					    int *health)
+{
+	int temp, ret;
+
+	if (!info || info->temp_alert_min == INT_MIN || info->temp_alert_max == INT_MAX) {
+		*health = POWER_SUPPLY_HEALTH_GOOD;
+		return 0;
+	}
+	ret = mt6357_gauge_read_temperature(gauge, &temp);
+	if (ret)
+		return ret;
+	if (temp < info->temp_alert_min * 10)
+		*health = POWER_SUPPLY_HEALTH_COLD;
+	else if (temp > info->temp_alert_max * 10)
+		*health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	else
+		*health = POWER_SUPPLY_HEALTH_GOOD;
+	return 0;
+}
+
+static int mt6357_gauge_read_generic_capacity(struct mt6357_gauge *gauge,
+					      struct power_supply_battery_info *info,
+					      int *cap)
+{
+	int vbat, ibat = 0, temp = 250, ocv, ret;
+
+	ret = mt6357_gauge_read_voltage(gauge, &vbat);
+	if (ret)
+		return ret;
+	mt6357_gauge_read_current(gauge, &ibat);
+	mt6357_gauge_read_temperature(gauge, &temp);
+
+	/* Compensate for ~75 mOhm pack/meter internal resistance */
+	ocv = vbat - (ibat / 1000) * 75;
+	if (info && info->ocv_table[0])
+		*cap = power_supply_batinfo_ocv2cap(info, ocv, temp / 10);
+	else
+		*cap = clamp((ocv - 3400000) * 100 / (4350000 - 3400000), 0, 100);
+	return 0;
+}
+
+static int mt6357_gauge_read_vbus_uv(struct mt6357_gauge *gauge, int *vbus_uv)
+{
+	int mv, ret;
+
+	if (!gauge->vcdt)
+		return -ENODEV;
+	ret = iio_read_channel_processed(gauge->vcdt, &mv);
+	if (ret)
+		return ret;
+	/* MT6357 VCDT uses ~10:1 divider (R1=330k/R2=39k -> ~9.46x, ~492mV at 5V). */
+	*vbus_uv = max(mv, 0) * 9460;
+	return 0;
+}
+
+static bool mt6357_gauge_vbus_online(struct mt6357_gauge *gauge)
+{
+	int vbus_uv = 0;
+
+	if (mt6357_gauge_read_vbus_uv(gauge, &vbus_uv))
+		return false;
+	return vbus_uv >= 2500000;
+}
+
+static int mt6357_gauge_read_generic_status(struct mt6357_gauge *gauge, int *status)
+{
+	int ibat = 0, vbat = 0;
+
+	if (gauge->charger)
+		return mt6357_gauge_read_status(gauge, status);
+
+	if (gauge->vcdt) {
+		if (!mt6357_gauge_vbus_online(gauge)) {
+			*status = POWER_SUPPLY_STATUS_DISCHARGING;
+			return 0;
+		}
+		mt6357_gauge_read_voltage(gauge, &vbat);
+		mt6357_gauge_read_current(gauge, &ibat);
+		if (vbat >= 4340000 && ibat <= 50000 && ibat > -30000)
+			*status = POWER_SUPPLY_STATUS_FULL;
+		else
+			*status = POWER_SUPPLY_STATUS_CHARGING;
+		return 0;
+	}
+
+	if (mt6357_gauge_read_current(gauge, &ibat)) {
+		*status = POWER_SUPPLY_STATUS_UNKNOWN;
+		return 0;
+	}
+	mt6357_gauge_read_voltage(gauge, &vbat);
+	if (ibat > 50000)
+		*status = POWER_SUPPLY_STATUS_CHARGING;
+	else if (vbat >= 4340000 && ibat > -30000)
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	return 0;
+}
+
+static int mt6357_usb_get_property(struct power_supply *psy,
+				   enum power_supply_property psp,
+				   union power_supply_propval *val)
+{
+	struct mt6357_gauge *gauge = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = mt6357_gauge_vbus_online(gauge) ? 1 : 0;
+		return 0;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		return mt6357_gauge_read_vbus_uv(gauge, &val->intval);
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property mt6357_usb_properties[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+};
+
+static const struct power_supply_desc mt6357_usb_desc = {
+	.name = "mt6357-usb",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = mt6357_usb_properties,
+	.num_properties = ARRAY_SIZE(mt6357_usb_properties),
+	.get_property = mt6357_usb_get_property,
+};
+
+static void mt6357_gauge_vbus_work(struct work_struct *work)
+{
+	struct mt6357_gauge *gauge = container_of(work, struct mt6357_gauge, vbus_work.work);
+	bool online = mt6357_gauge_vbus_online(gauge);
+
+	if (online != gauge->vbus_online) {
+		gauge->vbus_online = online;
+		if (gauge->usb_psy)
+			power_supply_changed(gauge->usb_psy);
+		if (gauge->psy)
+			power_supply_changed(gauge->psy);
+	}
+	schedule_delayed_work(&gauge->vbus_work, msecs_to_jiffies(2000));
+}
+
+static void mt6357_gauge_stop_vbus(void *data)
+{
+	struct mt6357_gauge *gauge = data;
+
+	cancel_delayed_work_sync(&gauge->vbus_work);
+}
+
 static int mt6357_gauge_get_property(struct power_supply *psy,
 				     enum power_supply_property psp,
 				     union power_supply_propval *val)
@@ -1199,7 +1356,7 @@ static int mt6357_gauge_get_property(struct power_supply *psy,
 #endif
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		return mt6357_gauge_read_status(gauge, &val->intval);
+		return mt6357_gauge_read_generic_status(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_PRESENT:
 		return mt6357_gauge_read_present(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
@@ -1210,6 +1367,16 @@ static int mt6357_gauge_get_property(struct power_supply *psy,
 		return mt6357_gauge_read_voltage(gauge, &val->intval);
 	case POWER_SUPPLY_PROP_TEMP:
 		return mt6357_gauge_read_temperature(gauge, &val->intval);
+	case POWER_SUPPLY_PROP_CAPACITY:
+		return mt6357_gauge_read_generic_capacity(gauge, psy->battery_info, &val->intval);
+	case POWER_SUPPLY_PROP_HEALTH:
+		return mt6357_gauge_read_generic_health(gauge, psy->battery_info, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		if (psy->battery_info && psy->battery_info->charge_full_design_uah > 0) {
+			val->intval = psy->battery_info->charge_full_design_uah;
+			return 0;
+		}
+		return -ENODATA;
 	default:
 		return -EINVAL;
 	}
@@ -1261,6 +1428,22 @@ static const enum power_supply_property mt6357_gauge_soc_properties[] = {
 static const struct power_supply_desc mt6357_gauge_soc_desc =
 	MT6357_GAUGE_DESC(mt6357_gauge_soc_properties, ARRAY_SIZE(mt6357_gauge_soc_properties));
 #endif
+
+static const enum power_supply_property mt6357_gauge_generic_ocv_properties[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+};
+
+static const struct power_supply_desc mt6357_gauge_generic_ocv_desc =
+	MT6357_GAUGE_DESC(mt6357_gauge_generic_ocv_properties,
+			  ARRAY_SIZE(mt6357_gauge_generic_ocv_properties));
 
 static const struct power_supply_desc mt6357_gauge_desc =
 	MT6357_GAUGE_DESC(mt6357_gauge_properties, 3);
@@ -1355,6 +1538,11 @@ static int mt6357_gauge_init_adc(struct mt6357_gauge *gauge)
 	ret = mt6357_gauge_get_channel(gauge, "thermistor-reference", &gauge->reference);
 	if (ret)
 		return ret;
+	if (of_property_match_string(dev->of_node, "io-channel-names", "charger-voltage") >= 0) {
+		ret = mt6357_gauge_get_channel(gauge, "charger-voltage", &gauge->vcdt);
+		if (ret)
+			return ret;
+	}
 	ret = device_property_read_u32(dev, "mediatek,thermistor-pullup-ohms", &gauge->pullup_ohms);
 	if (ret)
 		return ret;
@@ -1509,6 +1697,9 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	if (gauge->soc.enabled)
 		gauge->desc = &mt6357_gauge_soc_desc;
 #endif
+	if (gauge->desc == &mt6357_gauge_adc_desc &&
+	    device_property_present(dev, "monitored-battery"))
+		gauge->desc = &mt6357_gauge_generic_ocv_desc;
 	platform_set_drvdata(pdev, gauge);
 	config.drv_data = gauge;
 	config.fwnode = dev_fwnode(dev);
@@ -1516,6 +1707,19 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 	if (IS_ERR(psy))
 		return PTR_ERR(psy);
 	gauge->psy = psy;
+	if (gauge->vcdt) {
+		struct power_supply_config usb_cfg = { .drv_data = gauge };
+
+		gauge->usb_psy = devm_power_supply_register(dev, &mt6357_usb_desc, &usb_cfg);
+		if (IS_ERR(gauge->usb_psy))
+			return PTR_ERR(gauge->usb_psy);
+		gauge->vbus_online = mt6357_gauge_vbus_online(gauge);
+		INIT_DELAYED_WORK(&gauge->vbus_work, mt6357_gauge_vbus_work);
+		ret = devm_add_action_or_reset(dev, mt6357_gauge_stop_vbus, gauge);
+		if (ret)
+			return ret;
+		schedule_delayed_work(&gauge->vbus_work, msecs_to_jiffies(2000));
+	}
 	if (!gauge->charger)
 		return mt6357_soc_start(gauge);
 	ret = power_supply_reg_notifier(&gauge->status_nb);

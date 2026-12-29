@@ -25,6 +25,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
 #include <linux/stddef.h>
@@ -94,6 +95,14 @@ pvr_device_reg_init(struct pvr_device *pvr_dev)
  *  * Any error returned by devm_clk_get(), or
  *  * Any error returned by devm_clk_get_optional().
  */
+static unsigned int pvr_core_clk_mhz;
+module_param_named(core_clk_mhz, pvr_core_clk_mhz, uint, 0444);
+MODULE_PARM_DESC(core_clk_mhz, "Override GPU core PLL frequency in MHz at init (0 = keep DT rate).");
+
+static unsigned int pvr_core_mv;
+module_param_named(core_mv, pvr_core_mv, uint, 0444);
+MODULE_PARM_DESC(core_mv, "Optional GPU vcore voltage in mV before raising clock (clamped to 650..900 mV, 0 = unchanged).");
+
 static int pvr_device_clk_init(struct pvr_device *pvr_dev)
 {
 	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
@@ -105,6 +114,40 @@ static int pvr_device_clk_init(struct pvr_device *pvr_dev)
 	if (IS_ERR(core_clk))
 		return dev_err_probe(drm_dev->dev, PTR_ERR(core_clk),
 				     "failed to get core clock\n");
+
+	if (pvr_core_mv) {
+		unsigned int mv = clamp(pvr_core_mv, 650U, 900U);
+		struct regulator *vcore = devm_regulator_get_optional(drm_dev->dev, "vcore");
+
+		if (!IS_ERR_OR_NULL(vcore)) {
+			int rerr = regulator_set_voltage(vcore, mv * 1000, 900000);
+
+			if (rerr)
+				drm_warn(drm_dev, "failed to set GPU vcore to %u mV: %d\n", mv, rerr);
+			else
+				drm_info(drm_dev, "GPU vcore set to %d uV (requested %u mV)\n",
+					 regulator_get_voltage(vcore), mv);
+		}
+	}
+
+	if (pvr_core_clk_mhz) {
+		unsigned long target = (unsigned long)pvr_core_clk_mhz * 1000000UL;
+		struct clk *target_clk = core_clk;
+		int depth;
+
+		/* Walk up non-rate-propagating mux/fixed-factor parents (mfg_sel -> mfgpll_ck -> mfgpll) */
+		for (depth = 0; depth < 3 && target_clk; depth++) {
+			unsigned long cur;
+
+			clk_set_rate(target_clk, target);
+			cur = clk_get_rate(core_clk);
+			if (cur >= target - 20000000UL && cur <= target + 20000000UL)
+				break;
+			target_clk = clk_get_parent(target_clk);
+		}
+		drm_info(drm_dev, "GPU core clock rate: %lu MHz (requested %u MHz)\n",
+			 clk_get_rate(core_clk) / 1000000UL, pvr_core_clk_mhz);
+	}
 
 	sys_clk = devm_clk_get_optional(drm_dev->dev, "sys");
 	if (IS_ERR(sys_clk))

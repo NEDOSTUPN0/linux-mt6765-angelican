@@ -9,18 +9,48 @@
 #include "pvr_rogue_meta.h"
 #include "pvr_vm.h"
 
+#include <drm/drm_print.h>
 #include <linux/compiler.h>
 #include <linux/delay.h>
 #include <linux/ktime.h>
+#include <linux/moduleparam.h>
+#include <linux/of.h>
 #include <linux/types.h>
 
 #define POLL_TIMEOUT_USEC 1000000
 
+static int pvr_slc_bypass = -1;
+module_param_named(slc_bypass, pvr_slc_bypass, int, 0444);
+
+static int pvr_axi_ace_mode;
+module_param_named(axi_ace_mode, pvr_axi_ace_mode, int, 0444);
+
 static void
 rogue_axi_ace_list_init(struct pvr_device *pvr_dev)
 {
+	u64 reg_val;
+
+	if (pvr_axi_ace_mode == 1)
+		return;
+
+	if (pvr_axi_ace_mode == 2) {
+		reg_val =
+			ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_DISABLE_COHERENT_WRITELINEUNIQUE_EN |
+			ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_DISABLE_COHERENT_WRITE_EN |
+			ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_DISABLE_COHERENT_READ_EN |
+			(3U << ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_AWDOMAIN_NON_SNOOPING_SHIFT) |
+			(3U << ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_ARDOMAIN_NON_SNOOPING_SHIFT);
+		pvr_cr_write64(pvr_dev, ROGUE_CR_AXI_ACE_LITE_CONFIGURATION, reg_val);
+		return;
+	}
+
+	if (pvr_axi_ace_mode == 3) {
+		pvr_cr_write64(pvr_dev, ROGUE_CR_AXI_ACE_LITE_CONFIGURATION, 0);
+		return;
+	}
+
 	/* Setup AXI-ACE config. Set everything to outer cache. */
-	u64 reg_val =
+	reg_val =
 		(3U << ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_AWDOMAIN_NON_SNOOPING_SHIFT) |
 		(3U << ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_ARDOMAIN_NON_SNOOPING_SHIFT) |
 		(2U << ROGUE_CR_AXI_ACE_LITE_CONFIGURATION_ARDOMAIN_CACHE_MAINTENANCE_SHIFT) |
@@ -88,7 +118,18 @@ rogue_slc_init(struct pvr_device *pvr_dev)
 	if (PVR_HAS_QUIRK(pvr_dev, 71242) && !PVR_HAS_FEATURE(pvr_dev, gpu_multicore_support))
 		reg_val |= ROGUE_CR_SLC_CTRL_MISC_LAZYWB_OVERRIDE_EN;
 
+	bool bypass = pvr_slc_bypass > 0 ||
+		      (pvr_slc_bypass < 0 &&
+		       of_device_is_compatible(from_pvr_device(pvr_dev)->dev->of_node,
+					       "mediatek,mt6765-gpu"));
+
 	pvr_cr_write32(pvr_dev, ROGUE_CR_SLC_CTRL_MISC, reg_val);
+
+	if (bypass) {
+		pvr_cr_write64(pvr_dev, ROGUE_CR_SLC_CTRL_BYPASS,
+			       ROGUE_CR_SLC_CTRL_BYPASS_ALL_EN);
+		drm_info_once(from_pvr_device(pvr_dev), "SLC bypass enabled\n");
+	}
 
 	return 0;
 }

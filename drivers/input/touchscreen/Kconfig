@@ -723,6 +723,13 @@ config TOUCHSCREEN_NOVATEK_NVT_TS
 	  To compile this driver as a module, choose M here: the
 	  module will be called novatek-nvt-ts.
 
+config TOUCHSCREEN_NOVATEK_NT36525_SPI
+	tristate "Novatek NT36525B/NT36xxx SPI touchscreen support"
+	depends on SPI_MASTER
+	help
+	  Say Y here if you have a Novatek NT36525B SPI TDDI touchscreen
+	  (e.g. Xiaomi Redmi 9A / dandelion).
+
 config TOUCHSCREEN_IMAGIS
 	tristate "Imagis touchscreen support"
 	depends on I2C

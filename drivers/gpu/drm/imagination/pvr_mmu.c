@@ -18,8 +18,13 @@
 #include <linux/dma-mapping.h>
 #include <linux/kmemleak.h>
 #include <linux/minmax.h>
+#include <linux/moduleparam.h>
+#include <linux/of.h>
 #include <linux/property.h>
 #include <linux/sizes.h>
+
+static int pvr_mmu_slc_bypass = -1;
+module_param_named(mmu_slc_bypass, pvr_mmu_slc_bypass, int, 0444);
 
 #define PVR_SHIFT_FROM_SIZE(size_) (__builtin_ctzll(size_))
 #define PVR_MASK_FROM_SIZE(size_) (~((size_) - U64_C(1)))
@@ -138,11 +143,14 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
 	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
 		goto err_drm_dev_exit;
 
+	/* Flush all MMU cache levels synchronously so newly mapped tables are visible before job kick. */
 	cmd_mmu_cache_data->cache_flags =
 		atomic_xchg(&pvr_dev->mmu_flush_cache_flags, 0);
 
 	if (!cmd_mmu_cache_data->cache_flags)
 		goto err_drm_dev_exit;
+
+	cmd_mmu_cache_data->cache_flags |= PVR_MMU_SYNC_LEVEL_2_FLAGS;
 
 	cmd_mmu_cache.cmd_type = ROGUE_FWIF_KCCB_CMD_MMUCACHE;
 
@@ -2598,8 +2606,19 @@ int pvr_mmu_map(struct pvr_mmu_op_context *op_ctx, u64 size, u64 flags,
 
 	memcpy(&ptr_copy, &op_ctx->curr_page, sizeof(ptr_copy));
 
+	bool force_slc_bypass =
+		pvr_mmu_slc_bypass > 0 ||
+		(pvr_mmu_slc_bypass < 0 &&
+		 of_device_is_compatible(from_pvr_device(op_ctx->mmu_ctx->pvr_dev)->dev->of_node,
+					 "mediatek,mt6765-gpu"));
+
+	if (force_slc_bypass)
+		drm_info_once(from_pvr_device(op_ctx->mmu_ctx->pvr_dev),
+			      "MMU page SLC bypass enabled\n");
+
 	flags_raw = pvr_page_flags_raw_create(false, false,
-					      flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE,
+					      (flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE) ||
+						      force_slc_bypass,
 					      flags & DRM_PVR_BO_PM_FW_PROTECT);
 
 	/* Map scatter gather table */

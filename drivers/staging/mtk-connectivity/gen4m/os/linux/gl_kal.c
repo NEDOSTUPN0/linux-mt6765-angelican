@@ -308,7 +308,7 @@ void tracing_mark_write(const char *fmt, ...)
 
 #undef __BUFFER_SIZE
 
-	trace_printk("%s", buf);
+	pr_debug("%s", buf);
 }
 #endif
 

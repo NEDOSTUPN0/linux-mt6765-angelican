@@ -276,7 +276,7 @@ static int mt6765_mt6357_dev_probe(struct platform_device *pdev)
 				     "Property 'mediatek,platform' missing or invalid\n");
 
 	for_each_card_prelinks(card, i, dai_link) {
-		if (dai_link->platforms->name)
+		if (!dai_link->num_platforms || dai_link->platforms->name)
 			continue;
 		dai_link->platforms->of_node = platform_node;
 	}
