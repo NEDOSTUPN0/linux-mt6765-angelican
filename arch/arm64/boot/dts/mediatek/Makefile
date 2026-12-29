@@ -5,6 +5,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6755-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6765-rabbit-r1.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6762g-xiaomi-dandelion.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6762g-xiaomi-dandelion-android.dtb
+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6765-xiaomi-angelican.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
