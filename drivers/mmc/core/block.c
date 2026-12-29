@@ -180,6 +180,10 @@ static DEFINE_MUTEX(open_lock);
 module_param(perdev_minors, int, 0444);
 MODULE_PARM_DESC(perdev_minors, "Minors numbers to allocate per device");
 
+static bool force_read_only;
+module_param(force_read_only, bool, 0444);
+MODULE_PARM_DESC(force_read_only, "Register all cards read-only and fail writes");
+
 static inline int mmc_blk_part_switch(struct mmc_card *card,
 				      unsigned int part_type);
 static void mmc_blk_rw_rq_prep(struct mmc_queue_req *mqrq,
@@ -2355,6 +2359,11 @@ enum mmc_issued mmc_blk_mq_issue_rq(struct mmc_queue *mq, struct request *req)
 	struct mmc_host *host = card->host;
 	int ret;
 
+	/* The block layer only warns about writes to a read-only disk. */
+	if (force_read_only && op_is_write(req_op(req)) &&
+	    !blk_rq_is_passthrough(req))
+		return MMC_REQ_FAILED_TO_START;
+
 	ret = mmc_blk_part_switch(card, md->part_type);
 	if (ret)
 		return MMC_REQ_FAILED_TO_START;
@@ -2420,7 +2429,7 @@ enum mmc_issued mmc_blk_mq_issue_rq(struct mmc_queue *mq, struct request *req)
 
 static inline int mmc_blk_readonly(struct mmc_card *card)
 {
-	return mmc_card_readonly(card) ||
+	return force_read_only || mmc_card_readonly(card) ||
 	       !(card->csd.cmdclass & CCC_BLOCK_WRITE);
 }
 
