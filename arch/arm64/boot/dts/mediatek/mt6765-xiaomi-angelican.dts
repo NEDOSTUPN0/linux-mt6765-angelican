@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Xiaomi Redmi 9C NFC (angelican), first bring-up: serial console, LK
- * framebuffer, PMIC and USB gadget only. eMMC, cpufreq, GPU and the display
- * pipeline stay disabled so that the installed system cannot be touched.
+ * Xiaomi Redmi 9C NFC (angelican), BOE/Xinli HX83102D variant.
  */
 /dts-v1/;
 
@@ -53,6 +51,18 @@
 		      <0 0xd0000000 0 0x2c000000>;
 	};
 
+	/* Keep the in-cell controller powered across display sleep. */
+	lcd_1v8: regulator-lcd-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 178 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -66,6 +76,86 @@
 			pmsg-size = <0x10000>;
 			ftrace-size = <0x1000>;	/* same layout as downstream, readable from there */
 			no-map;
+		};
+	};
+};
+
+&dsi {
+	status = "okay";
+
+	panel@0 {
+		compatible = "xiaomi,angelican-hx83102d-boe-xinli", "himax,hx83102";
+		reg = <0>;
+		avdd-supply = <&lcd_avdd>;
+		avee-supply = <&lcd_avee>;
+		pp1800-supply = <&lcd_1v8>;
+		/* The HX83102 binding uses enable for the active-low reset's inverse. */
+		enable-gpios = <&pio 45 GPIO_ACTIVE_HIGH>;
+		backlight-enable-gpios = <&pio 154 GPIO_ACTIVE_HIGH>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+
+	port {
+		dsi_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+&dsi_phy {
+	status = "okay";
+};
+
+&i2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcd_bias_pins>;
+
+		lcd_avdd: outp {
+			regulator-name = "lcd-avdd";
+			regulator-min-microvolt = <4000000>;
+			regulator-max-microvolt = <5900000>;
+			regulator-boot-on;
+			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
+		};
+
+		lcd_avee: outn {
+			regulator-name = "lcd-avee";
+			regulator-min-microvolt = <4000000>;
+			regulator-max-microvolt = <5900000>;
+			regulator-boot-on;
+			enable-gpios = <&pio 173 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&pio {
+	i2c6_pins: i2c6-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
+				 <PINMUX_GPIO162__FUNC_SDA6>;
+			input-enable;
+		};
+	};
+
+	lcd_bias_pins: lcd-bias-pins {
+		pins-enable {
+			pinmux = <PINMUX_GPIO168__FUNC_GPIO168>,
+				 <PINMUX_GPIO173__FUNC_GPIO173>;
+			/* TPS65132 requests the GPIOs as-is. Preserve LK's outputs. */
+			output-high;
 		};
 	};
 };
