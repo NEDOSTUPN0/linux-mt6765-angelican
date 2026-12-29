@@ -29,6 +29,11 @@
 		charge-full-design-microamp-hours = <5000000>;
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
+		/* Below the pack's 4.40 V on purpose, the charger is a clone part. */
+		constant-charge-current-max-microamp = <480000>;
+		constant-charge-voltage-max-microvolt = <4208000>;
+		precharge-current-microamp = <120000>;
+		charge-term-current-microamp = <240000>;
 		factory-internal-resistance-micro-ohms = <250000>;
 		ocv-capacity-celsius = <25>;
 		ocv-capacity-table-0 =
@@ -384,6 +389,15 @@
 	pinctrl-0 = <&i2c5_pins>;
 	clock-frequency = <100000>;
 	status = "okay";
+
+	bq25601: charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+		monitored-battery = <&pack>;
+		input-current-limit-microamp = <500000>;
+		input-voltage-limit-microvolt = <4500000>;
+		ti,watchdog-timeout-ms = <80000>;
+	};
 };
 
 &i2c6 {
