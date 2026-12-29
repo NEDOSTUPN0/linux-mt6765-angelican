@@ -452,6 +452,18 @@ config TOUCHSCREEN_HIDEEP
 	  To compile this driver as a module, choose M here : the
 	  module will be called hideep_ts.
 
+config TOUCHSCREEN_HIMAX_HX83102D
+	tristate "Himax HX83102D SPI touchscreen"
+	depends on SPI && DRM && DRM_PANEL
+	select CRC32
+	select FW_LOADER
+	help
+	  Say Y here for the flashless Himax HX83102D in-cell touchscreen.
+	  It needs board-specific firmware after each panel reset.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called himax_hx83102d.
+
 config TOUCHSCREEN_HIMAX_HX852X
 	tristate "Himax HX852x(ES) touchscreen"
 	depends on I2C

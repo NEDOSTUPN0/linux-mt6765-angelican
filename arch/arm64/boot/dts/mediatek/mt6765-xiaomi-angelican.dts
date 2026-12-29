@@ -275,7 +275,7 @@
 &dsi {
 	status = "okay";
 
-	panel@0 {
+	lcd_panel: panel@0 {
 		compatible = "xiaomi,angelican-hx83102d-boe-xinli", "himax,hx83102";
 		reg = <0>;
 		avdd-supply = <&lcd_avdd>;
@@ -349,6 +349,47 @@
 			/* TPS65132 requests the GPIOs as-is. Preserve LK's outputs. */
 			output-high;
 		};
+	};
+
+	spi3_pins: spi3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO21__FUNC_SPI3_MI>,
+				 <PINMUX_GPIO22__FUNC_SPI3_CSB>,
+				 <PINMUX_GPIO23__FUNC_SPI3_MO>,
+				 <PINMUX_GPIO24__FUNC_SPI3_CLK>;
+		};
+	};
+
+	touch_irq_pins: touch-irq-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
+&spi3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3_pins>;
+	mediatek,pad-select = <0>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "himax,hx83102d";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		spi-cpol;
+		spi-cpha;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 174 GPIO_ACTIVE_LOW>;
+		panel = <&lcd_panel>;
+		firmware-name = "Himax_firmware.bin";
+		touchscreen-size-x = <720>;
+		touchscreen-size-y = <1600>;
 	};
 };
 
