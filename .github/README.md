@@ -2,7 +2,7 @@
 
 > [!WARNING]
 > **This project is heavily vibe-coded.** The angelican changes are mostly written
-> by an AI (Claude) and tested on exactly one phone. Not suitable for upstream
+> by AIs (Claude and GPT-6.3 Astra) and tested on exactly one phone. Not suitable for upstream
 > submission as is. No warranty.
 
 Branch `angelican`:
