@@ -45,7 +45,7 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,921600n1 console=tty0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused cpuidle.off=1 loglevel=7 panic=10 mmcblk.force_read_only=1 powervr.exp_hw_support=1";
+		bootargs = "console=ttyS0,921600n1 console=tty0 clk_ignore_unused regulator_ignore_unused pd_ignore_unused loglevel=7 panic=10 mmcblk.force_read_only=1 powervr.exp_hw_support=1";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
