@@ -1076,10 +1076,15 @@ static int hs_mux_event(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
 	struct mt6357_priv *priv = snd_soc_component_get_drvdata(cmpnt);
-	int gain; /* HS register has only one gain slot */
+	unsigned int gain;
+	int ret;
 
 	/* Get current gain value */
-	regmap_read(priv->regmap, MT6357_ZCD_CON3, &gain);
+	ret = regmap_read(priv->regmap, MT6357_ZCD_CON3, &gain);
+	if (ret)
+		return ret;
+	gain &= MT6357_AUD_HS_GAIN_MASK;
+
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
 		/* Set -40dB before enable HS to avoid POP noise */
@@ -1104,7 +1109,7 @@ static int hs_mux_event(struct snd_soc_dapm_widget *w,
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		/* decrease HS gain to minimum gain step by step */
-		hs_volume_ramp(priv,  gain, DL_GAIN_N_40DB);
+		hs_volume_ramp(priv, gain, DL_GAIN_N_40DB);
 		/* Disable HS driver core circuits */
 		regmap_update_bits(priv->regmap, MT6357_AUDDEC_ANA_CON3,
 				   MT6357_AUD_HS_PWRUP_VAUDP15_MASK,
@@ -1112,7 +1117,7 @@ static int hs_mux_event(struct snd_soc_dapm_widget *w,
 		/* Disable HS driver bias circuits */
 		regmap_update_bits(priv->regmap, MT6357_AUDDEC_ANA_CON3,
 				   MT6357_AUD_HS_PWRUP_BIAS_VAUDP15_MASK,
-				   MT6357_AUD_HS_PWRUP_BIAS_VAUDP15_ENABLE);
+				   MT6357_AUD_HS_PWRUP_BIAS_VAUDP15_DISABLE);
 		/* Clear HS STB enhance circuits */
 		regmap_update_bits(priv->regmap, MT6357_AUDDEC_ANA_CON3,
 				   MT6357_AUD_HSOUT_STB_ENH_VAUDP15_MASK,
