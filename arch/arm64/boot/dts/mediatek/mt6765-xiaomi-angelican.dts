@@ -5,6 +5,7 @@
 /dts-v1/;
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
 
@@ -19,6 +20,23 @@
 	aliases {
 		mmc0 = &mmc0;
 		serial0 = &uart0;
+	};
+
+	/* Table and resistance measured on this phone's aged pack, 4.37 Ah usable. */
+	pack: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <5000000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4400000>;
+		factory-internal-resistance-micro-ohms = <250000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 =
+			<4310000 100>, <4238000 93>, <4133000 84>, <4042000 74>,
+			<3964000 65>, <3868000 55>, <3816000 46>, <3781000 36>,
+			<3760000 27>, <3716000 17>, <3691000 14>, <3664000 8>,
+			<3650000 5>, <3621000 3>, <3575000 2>, <3517000 1>,
+			<3470000 0>;
 	};
 
 	speaker_amp: audio-amplifier {
@@ -361,6 +379,13 @@
 	status = "okay";
 };
 
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+};
+
 &i2c6 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c6_pins>;
@@ -444,6 +469,30 @@
 		};
 	};
 
+	i2c5_pins: i2c5-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
+				 <PINMUX_GPIO49__FUNC_SDA5>;
+			input-enable;
+		};
+	};
+
+	keypad_pins: keypad-pins {
+		pins-rows {
+			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>;
+			output-low;
+			bias-disable;
+		};
+
+		pins-cols {
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
 	i2c6_pins: i2c6-pins {
 		pins-bus {
 			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
@@ -511,11 +560,47 @@
 	status = "okay";
 };
 
+&keypad {
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <2>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)>;
+	debounce-delay-ms = <32>;
+	wakeup-source;
+	status = "okay";
+};
+
 &mt6357_pmic {
 	interrupt-controller;
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+
+	gauge {
+		compatible = "mediatek,mt6357-gauge";
+		monitored-battery = <&pack>;
+		shunt-resistor-micro-ohms = <10000>;
+		mediatek,current-gain-permille = <1000>;
+		io-channels = <&pmic_adc MT6357_AUXADC_ISENSE>,
+			      <&pmic_adc MT6357_AUXADC_BAT_TEMP>,
+			      <&pmic_adc MT6357_AUXADC_VBIF>,
+			      <&pmic_adc MT6357_AUXADC_VCDT>;
+		io-channel-names = "battery-voltage", "battery-thermistor",
+				   "thermistor-reference", "charger-voltage";
+		/* 100 kOhm NTC, downstream BAT_NTC_100 */
+		mediatek,thermistor-pullup-ohms = <100000>;
+		mediatek,thermistor-series-micro-ohms = <10000>;
+		mediatek,thermistor-resistance-table =
+			<(-40000) 4251119>, <(-35000) 3005599>, <(-30000) 2149225>,
+			<(-25000) 1554881>, <(-20000) 1135037>, <(-15000) 837879>,
+			<(-10000) 624188>, <(-5000) 469132>, <0 355612>,
+			<5000 271800>, <10000 209410>, <15000 162551>,
+			<20000 127080>, <25000 100000>, <30000 79232>,
+			<35000 63187>, <40000 50687>, <45000 40904>,
+			<50000 33195>, <55000 27091>, <60000 22224>;
+	};
 
 	audio-codec {
 		compatible = "mediatek,mt6357-sound";
