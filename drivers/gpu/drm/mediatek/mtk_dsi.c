@@ -1251,6 +1251,34 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 	return MODE_OK;
 }
 
+/*
+ * A fixed video mode panel cannot follow made-up timings, but compositors ask
+ * for them (e.g. a CVT mode for "720x1600@60"): the picture breaks up and an
+ * in-cell touch controller reports noise. Only take modes the panel listed.
+ */
+static int mtk_dsi_bridge_atomic_check(struct drm_bridge *bridge,
+				       struct drm_bridge_state *bridge_state,
+				       struct drm_crtc_state *crtc_state,
+				       struct drm_connector_state *conn_state)
+{
+	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
+	struct drm_connector *connector = conn_state->connector;
+	const struct drm_display_mode *mode;
+
+	if (!dsi->driver_data->mt6765_regs || !crtc_state->enable ||
+	    !crtc_state->mode_changed || list_empty(&connector->modes))
+		return 0;
+
+	list_for_each_entry(mode, &connector->modes, head)
+		if (drm_mode_match(mode, &crtc_state->mode,
+				   DRM_MODE_MATCH_TIMINGS | DRM_MODE_MATCH_CLOCK))
+			return 0;
+
+	drm_dbg_kms(bridge->dev, "rejecting foreign mode " DRM_MODE_FMT "\n",
+		    DRM_MODE_ARG(&crtc_state->mode));
+	return -EINVAL;
+}
+
 static int mt6765_dsi_state_show(struct seq_file *s, void *unused)
 {
 	struct mtk_dsi *dsi = s->private;
@@ -1304,6 +1332,7 @@ static const struct drm_bridge_funcs mtk_dsi_bridge_funcs = {
 	.atomic_post_disable = mtk_dsi_bridge_atomic_post_disable,
 	.atomic_create_state = drm_atomic_helper_bridge_create_state,
 	.mode_valid = mtk_dsi_bridge_mode_valid,
+	.atomic_check = mtk_dsi_bridge_atomic_check,
 	.mode_set = mtk_dsi_bridge_mode_set,
 	.debugfs_init = mtk_dsi_bridge_debugfs_init,
 };
