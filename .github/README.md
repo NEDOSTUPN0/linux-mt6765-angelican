@@ -5,6 +5,12 @@
 > by AIs (Claude and GPT-6.3 Astra) and tested on exactly one phone. Not suitable for upstream
 > submission as is. No warranty.
 
+| Repository | What it is |
+|---|---|
+| [angelican-mainline](https://github.com/NEDOSTUPN0/angelican-mainline) | **start here**: status of the port, boot image tooling, installation |
+| linux-mt6765-angelican | this repository, the kernel |
+| [mesa-angelican](https://github.com/NEDOSTUPN0/mesa-angelican) | Mesa for its GPU (PowerVR GE8320): Vulkan, OpenGL ES |
+
 Branch `angelican`:
 
 1. a snapshot of [haretic/android-kernel-mt6765-rabbitr1](https://github.com/haretic/android-kernel-mt6765-rabbitr1)
@@ -19,5 +25,4 @@ make ARCH=arm64 LLVM=1 angelican_defconfig
 make ARCH=arm64 LLVM=1 Image mediatek/mt6765-xiaomi-angelican.dtb
 ```
 
-Status, boot image tooling and instructions: [angelican-mainline](https://github.com/NEDOSTUPN0/angelican-mainline).
 The kernel's own README is in the top directory. License: GPL-2.0, see `COPYING`.
