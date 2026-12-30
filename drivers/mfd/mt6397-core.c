@@ -103,6 +103,10 @@ static const struct resource mt6328_keys_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6328_IRQ_STATUS_HOMEKEY_R, "homekey_r"),
 };
 
+static const struct resource mt6357_charger_type_resources[] = {
+	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_CHRDET_EDGE, "chrdet_edge"),
+};
+
 static const struct resource mt6357_keys_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_PWRKEY, "powerkey"),
 	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_HOMEKEY, "homekey"),
@@ -171,6 +175,11 @@ static const struct mfd_cell mt6357_devs[] = {
 	{
 		.name = "mt6357-gauge",
 		.of_compatible = "mediatek,mt6357-gauge"
+	}, {
+		.name = "mt6357-charger-type",
+		.num_resources = ARRAY_SIZE(mt6357_charger_type_resources),
+		.resources = mt6357_charger_type_resources,
+		.of_compatible = "mediatek,mt6357-charger-type"
 	}, {
 		.name = "mt6359-auxadc",
 		.of_compatible = "mediatek,mt6357-auxadc"

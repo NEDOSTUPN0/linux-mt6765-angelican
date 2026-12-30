@@ -15,6 +15,7 @@
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/phy/mtk-tphy.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -1460,8 +1461,22 @@ static int mtk_phy_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 	struct mtk_phy_instance *instance = phy_get_drvdata(phy);
 	struct mtk_tphy *tphy = dev_get_drvdata(phy->dev.parent);
 
-	if (instance->type == PHY_TYPE_USB2)
+	if (instance->type != PHY_TYPE_USB2)
+		return 0;
+
+	switch (submode) {
+	case MTK_TPHY_SUBMODE_BC11_ON:
+		mtk_phy_set_bits(instance->u2_banks.com + U3P_USBPHYACR6,
+				 PA6_RG_U2_BC11_SW_EN);
+		break;
+	case MTK_TPHY_SUBMODE_BC11_OFF:
+		mtk_phy_clear_bits(instance->u2_banks.com + U3P_USBPHYACR6,
+				   PA6_RG_U2_BC11_SW_EN);
+		break;
+	default:
 		u2_phy_instance_set_mode(tphy, instance, mode);
+		break;
+	}
 
 	return 0;
 }

@@ -441,6 +441,15 @@ config BATTERY_MT6357
 
 	  This driver can also be built as a module, called mt6357-battery.
 
+config CHARGER_TYPE_MT6357
+	tristate "MediaTek MT6357 charger type detection"
+	depends on MFD_MT6397 && OF && GENERIC_PHY
+	depends on USB_ROLE_SWITCH
+	help
+	  Tell wall chargers from USB hosts with the BC1.2 detection of the
+	  MT6357 PMIC, and wake the system when one is plugged in. Charger
+	  drivers use the result to choose their input current.
+
 config BATTERY_MT6357_R1_SOC
 	bool "Experimental rabbit r1 live battery model"
 	depends on BATTERY_MT6357 && OF

@@ -57,6 +57,7 @@ obj-$(CONFIG_BATTERY_DA9052)	+= da9052-battery.o
 obj-$(CONFIG_CHARGER_DA9150)	+= da9150-charger.o
 obj-$(CONFIG_BATTERY_DA9150)	+= da9150-fg.o
 obj-$(CONFIG_BATTERY_MT6357)	+= mt6357-battery.o
+obj-$(CONFIG_CHARGER_TYPE_MT6357) += mt6357-charger-type.o
 mt6357-battery-y := mt6357-gauge.o
 mt6357-battery-$(CONFIG_BATTERY_MT6357_R1_SOC) += mt6357-r1-model/profile.o \
 	mt6357-r1-model/stock_profiles.o mt6357-r1-model/session.o
