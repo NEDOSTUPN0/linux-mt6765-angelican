@@ -199,6 +199,12 @@ static int mtk_rtc_read_time(struct device *dev, struct rtc_time *tm)
 	/* HW register start mon/wday from one, but tm_mon/tm_wday start from zero. */
 	tm->tm_mon--;
 	tm->tm_wday--;
+	if (rtc->year_offset) {
+		tm->tm_year = (tm->tm_year & RTC_TC_YEA_MASK) + rtc->year_offset;
+		/* The vendor driver does not program the weekday register. */
+		if (!rtc_valid_tm(tm))
+			rtc_time64_to_tm(rtc_tm_to_time64(tm), tm);
+	}
 
 exit:
 	return ret;
@@ -207,8 +213,17 @@ exit:
 static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 {
 	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
+	struct rtc_time hw;
 	int ret;
 	u16 data[RTC_OFFSET_COUNT];
+
+	if (rtc->year_offset) {
+		hw = *tm;
+		hw.tm_year -= rtc->year_offset;
+		if ((unsigned int)hw.tm_year > RTC_TC_YEA_MASK)
+			return -ERANGE;
+		tm = &hw;
+	}
 
 	tm->tm_mon++;
 	tm->tm_wday++;
@@ -265,7 +280,7 @@ static int mtk_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	tm->tm_hour = data[RTC_OFFSET_HOUR] & RTC_AL_HOU_MASK;
 	tm->tm_mday = data[RTC_OFFSET_DOM] & RTC_AL_DOM_MASK;
 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_AL_MTH_MASK;
-	tm->tm_year = data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK;
+	tm->tm_year = (data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK) + rtc->year_offset;
 
 	tm->tm_mon--;
 
@@ -279,8 +294,17 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 {
 	struct rtc_time *tm = &alm->time;
 	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
+	struct rtc_time hw;
 	int ret;
 	u16 data[RTC_OFFSET_COUNT];
+
+	if (rtc->year_offset) {
+		hw = *tm;
+		hw.tm_year -= rtc->year_offset;
+		if (alm->enabled && (unsigned int)hw.tm_year > RTC_AL_YEA_MASK)
+			return -ERANGE;
+		tm = &hw;
+	}
 
 	tm->tm_mon++;
 
@@ -393,10 +417,19 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	device_init_wakeup(&pdev->dev, true);
 
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
-	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
-	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
-	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
-	rtc->rtc_dev->set_start_time = true;
+	if ((of_machine_is_compatible("xiaomi,dandelion") ||
+	     of_machine_is_compatible("xiaomi,angelican")) &&
+	    of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6357-rtc")) {
+		/* Firmware counts calendar years from 1968, not a sliding RTC range. */
+		rtc->year_offset = 1968 - 1900;
+		rtc->rtc_dev->range_min = 0;
+		rtc->rtc_dev->range_max = mktime64(2095, 12, 31, 23, 59, 59);
+	} else {
+		rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
+		rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
+		rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+		rtc->rtc_dev->set_start_time = true;
+	}
 
 	ret = devm_rtc_register_device(rtc->rtc_dev);
 	if (ret)
