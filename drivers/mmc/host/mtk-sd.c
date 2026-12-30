@@ -17,6 +17,7 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/regulator/consumer.h>
@@ -476,6 +477,7 @@ struct msdc_delay_phase {
 
 struct msdc_host {
 	struct device *dev;
+	struct pm_qos_request cpu_qos;	/* held while the host is active */
 	const struct mtk_mmc_compatible *dev_comp;
 	int cmd_rsp;
 
@@ -3017,6 +3019,17 @@ static int msdc_of_clock_parse(struct platform_device *pdev,
 	return 0;
 }
 
+/*
+ * A task that waits for the card lets its CPU go idle. Powering a core off and on
+ * takes longer than a small read, so keep the cores in WFI until the host suspends.
+ */
+#define MSDC_CPU_LATENCY_US	100
+
+static void msdc_remove_cpu_qos(void *qos)
+{
+	cpu_latency_qos_remove_request(qos);
+}
+
 static int msdc_drv_probe(struct platform_device *pdev)
 {
 	struct mmc_host *mmc;
@@ -3210,6 +3223,11 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	if (ret)
 		goto release;
 
+	cpu_latency_qos_add_request(&host->cpu_qos, MSDC_CPU_LATENCY_US);
+	ret = devm_add_action_or_reset(&pdev->dev, msdc_remove_cpu_qos, &host->cpu_qos);
+	if (ret)
+		goto release;
+
 	pm_runtime_set_active(host->dev);
 	pm_runtime_set_autosuspend_delay(host->dev, MTK_MMC_AUTOSUSPEND_DELAY);
 	pm_runtime_use_autosuspend(host->dev);
@@ -3360,6 +3378,7 @@ static int msdc_runtime_suspend(struct device *dev)
 		sdr_set_bits(host->base + SDC_STS, SDC_STS_SPM_RESOURCE_RELEASE);
 
 	msdc_gate_clock(host);
+	cpu_latency_qos_update_request(&host->cpu_qos, PM_QOS_DEFAULT_VALUE);
 	return 0;
 }
 
@@ -3373,6 +3392,7 @@ static int msdc_runtime_resume(struct device *dev)
 	if (ret)
 		return ret;
 
+	cpu_latency_qos_update_request(&host->cpu_qos, MSDC_CPU_LATENCY_US);
 	msdc_restore_reg(host);
 
 	if (sdio_irq_claimed(mmc) && host->pins_eint) {
