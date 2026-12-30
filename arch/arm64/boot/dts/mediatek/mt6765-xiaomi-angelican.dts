@@ -594,6 +594,19 @@
 	status = "okay";
 };
 
+/* LK reads the requested boot mode from the watchdog's NONRST_REG2. */
+&watchdog {
+	compatible = "mediatek,mt6765-wdt", "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x24>;
+		mask = <0xf>;
+		mode-recovery = <2>;
+		mode-bootloader = <3>;
+	};
+};
+
 &uart0 {
 	status = "okay";
 };
