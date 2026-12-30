@@ -19,6 +19,7 @@
 #include <drm/drm_managed.h>
 
 #include <linux/bug.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
@@ -433,6 +434,35 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
 	return 0;
 }
 
+/* Upper limit for the time a closed file waits for its jobs. */
+#define PVR_CONTEXT_IDLE_TIMEOUT_MS 1000
+
+/**
+ * pvr_wait_contexts_idle() - Wait for the jobs of a file that is being closed.
+ * @pvr_file: Pointer to pvr_file structure.
+ *
+ * Jobs hold a reference on their context, so all contexts are gone once the
+ * jobs that were already passed to the firmware are complete. The handles must
+ * have been destroyed before.
+ */
+static void pvr_wait_contexts_idle(struct pvr_file *pvr_file)
+{
+	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+	unsigned long timeout = jiffies + msecs_to_jiffies(PVR_CONTEXT_IDLE_TIMEOUT_MS);
+	bool idle;
+
+	for (;;) {
+		spin_lock(&pvr_dev->ctx_list_lock);
+		idle = list_empty(&pvr_file->contexts);
+		spin_unlock(&pvr_dev->ctx_list_lock);
+
+		if (idle || time_after(jiffies, timeout))
+			return;
+
+		usleep_range(500, 1000);
+	}
+}
+
 /**
  * pvr_destroy_contexts_for_file: Destroy any contexts associated with the given file
  * @pvr_file: Pointer to pvr_file structure.
@@ -448,6 +478,12 @@ void pvr_destroy_contexts_for_file(struct pvr_file *pvr_file)
 
 	xa_for_each(&pvr_file->ctx_handles, handle, ctx)
 		pvr_context_destroy(pvr_file, handle);
+
+	/*
+	 * Unmapping memory that is still used by the GPU makes it fault, and the
+	 * reset after that also affects the contexts of other processes.
+	 */
+	pvr_wait_contexts_idle(pvr_file);
 
 	spin_lock(&pvr_dev->ctx_list_lock);
 	ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
