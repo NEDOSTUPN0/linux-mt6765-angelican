@@ -1,4 +1,4 @@
-# Linux 7.3.8 for the Xiaomi Redmi 9C NFC (`angelican`, MT6765)
+# Linux 7.4 for the Xiaomi Redmi 9C NFC (`angelican`, MT6765)
 
 > [!WARNING]
 > **This project is heavily vibe-coded.** The angelican changes are mostly written
