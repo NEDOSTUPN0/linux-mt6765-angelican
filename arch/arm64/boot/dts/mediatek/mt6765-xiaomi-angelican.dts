@@ -32,7 +32,7 @@
 		voltage-min-design-microvolt = <3400000>;
 		voltage-max-design-microvolt = <4400000>;
 		/* Below the pack's 4.40 V on purpose, the charger is a clone part. */
-		constant-charge-current-max-microamp = <480000>;
+		constant-charge-current-max-microamp = <1500000>;
 		constant-charge-voltage-max-microvolt = <4208000>;
 		precharge-current-microamp = <120000>;
 		charge-term-current-microamp = <240000>;
@@ -655,6 +655,12 @@
 			<20000 127080>, <25000 100000>, <30000 79232>,
 			<35000 63187>, <40000 50687>, <45000 40904>,
 			<50000 33195>, <55000 27091>, <60000 22224>;
+	};
+
+	charger-type {
+		compatible = "mediatek,mt6357-charger-type";
+		phys = <&u2port PHY_TYPE_USB2>;
+		mediatek,usb-controller = <&usb2>;
 	};
 
 	audio-codec {

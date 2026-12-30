@@ -58,6 +58,11 @@
 #define BQ2560X_VBATREG_STEP_uV		32000
 #define BQ2560X_VBATREG_OFFSET_uV	3856000
 #define BQ2560X_VBATREG_MIN_uV		3856000
+/* Angelican: USB host or unknown port, and BC1.2 charging ports (stock charge current) */
+#define BQ25601_SLOW_IINDPM_uA		500000
+#define BQ25601_SLOW_ICHG_uA		480000
+#define BQ25601_FAST_IINDPM_uA		1500000
+
 #define BQ2560X_VBATREG_MAX_uV		4624000
 #define BQ2560X_VBATREG_DEF_uV		4208000
 #define BQ25601D_VBATREG_OFFSET_uV	3847000
@@ -213,6 +218,12 @@ enum bq256xx_id {
 	BQ25611D,
 };
 
+enum bq25601_temp_zone {
+	BQ25601_TEMP_STOP,	/* below 0 or from 50 degrees Celsius */
+	BQ25601_TEMP_SLOW,	/* below 10 or from 45, or not known */
+	BQ25601_TEMP_NORMAL,
+};
+
 /**
  * struct bq256xx_device -
  * @client: i2c client structure
@@ -237,6 +248,13 @@ enum bq256xx_id {
  * @watchdog_timer: watchdog timer value in milliseconds
  * @monitor: periodic limit and watchdog maintenance on Angelican
  * @angelican: use the verified PN8 charger profile
+ * @psy_nb: notifies about a new charger type on Angelican
+ * @ichg_fast: charge current from a wall charger on Angelican
+ * @limit_start: capacity below which charging resumes on Angelican
+ * @limit_end: capacity at which charging stops on Angelican
+ * @limit_hold: charging is stopped by @limit_end
+ * @temp_zone: battery temperature zone the current limits come from
+ * @paused: the monitor must not run
  */
 struct bq256xx_device {
 	struct i2c_client *client;
@@ -261,6 +279,14 @@ struct bq256xx_device {
 	int watchdog_timer;
 	struct delayed_work monitor;
 	bool angelican;
+
+	struct notifier_block psy_nb;
+	u32 ichg_fast;
+	int limit_start;
+	int limit_end;
+	bool limit_hold;
+	enum bq25601_temp_zone temp_zone;
+	bool paused;
 };
 
 /**
@@ -1175,6 +1201,14 @@ static int bq256xx_get_charger_property(struct power_supply *psy,
 		val->intval = ret;
 		break;
 
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = READ_ONCE(bq->limit_start);
+		break;
+
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = READ_ONCE(bq->limit_end);
+		break;
+
 	default:
 		return -EINVAL;
 	}
@@ -1340,6 +1374,74 @@ static const struct power_supply_desc bq256xx_power_supply_desc = {
 	.get_property = bq256xx_get_charger_property,
 	.set_property = bq256xx_set_charger_property,
 	.property_is_writeable = bq256xx_property_is_writeable,
+};
+
+/* Angelican: the limits belong to the driver, only the thresholds are writable */
+static const enum power_supply_property bq25601_supervised_props[] = {
+	POWER_SUPPLY_PROP_MANUFACTURER,
+	POWER_SUPPLY_PROP_MODEL_NAME,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_PRECHARGE_CURRENT,
+	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+};
+
+static int bq25601_supervised_is_writeable(struct power_supply *psy,
+					   enum power_supply_property prop)
+{
+	return prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+}
+
+static int bq25601_supervised_set_property(struct power_supply *psy,
+					   enum power_supply_property prop,
+					   const union power_supply_propval *val)
+{
+	struct bq256xx_device *bq = power_supply_get_drvdata(psy);
+	int ret = 0;
+
+	mutex_lock(&bq->lock);
+	switch (prop) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		if (val->intval < 0 || val->intval >= bq->limit_end)
+			ret = -EINVAL;
+		else
+			WRITE_ONCE(bq->limit_start, val->intval);
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		if (val->intval < 1 || val->intval > 100) {
+			ret = -EINVAL;
+			break;
+		}
+		if (bq->limit_start >= val->intval)
+			WRITE_ONCE(bq->limit_start, val->intval - 1);
+		WRITE_ONCE(bq->limit_end, val->intval);
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+	mutex_unlock(&bq->lock);
+
+	return ret;
+}
+
+static const struct power_supply_desc bq25601_supervised_desc = {
+	.name = "bq256xx-charger",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.properties = bq25601_supervised_props,
+	.num_properties = ARRAY_SIZE(bq25601_supervised_props),
+	.get_property = bq256xx_get_charger_property,
+	.set_property = bq25601_supervised_set_property,
+	.property_is_writeable = bq25601_supervised_is_writeable,
 };
 
 static struct power_supply_desc bq256xx_battery_desc = {
@@ -1626,15 +1728,10 @@ static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 		struct power_supply_config *psy_cfg, struct device *dev)
 {
 	const struct power_supply_desc *desc = &bq256xx_power_supply_desc;
-	struct power_supply_desc *readonly;
 
 	if (bq->angelican) {
-		readonly = devm_kmemdup(dev, desc, sizeof(*desc), GFP_KERNEL);
-		if (!readonly)
-			return -ENOMEM;
-		readonly->set_property = NULL;
-		readonly->property_is_writeable = NULL;
-		desc = readonly;
+		bq->limit_end = 100;
+		desc = &bq25601_supervised_desc;
 	}
 
 	bq->charger = devm_power_supply_register(bq->dev, desc, psy_cfg);
@@ -1796,6 +1893,86 @@ static int bq25601_check_limits(struct bq256xx_device *bq)
 	return 0;
 }
 
+static bool bq25601_charge_allowed(struct bq256xx_device *bq)
+{
+	return !bq->limit_hold && bq->temp_zone != BQ25601_TEMP_STOP;
+}
+
+static int bq25601_read_supply(const char *name, enum power_supply_property prop, int *out)
+{
+	struct power_supply *psy = power_supply_get_by_name(name);
+	union power_supply_propval val;
+	int ret;
+
+	if (!psy)
+		return -ENODEV;
+	ret = power_supply_get_property(psy, prop, &val);
+	power_supply_put(psy);
+	if (!ret)
+		*out = val.intval;
+
+	return ret;
+}
+
+/* Tenths of a degree. Going to a better zone takes 2 degrees of margin. */
+static enum bq25601_temp_zone bq25601_get_temp_zone(struct bq256xx_device *bq)
+{
+	int temp, margin;
+
+	if (bq25601_read_supply("mt6357-battery", POWER_SUPPLY_PROP_TEMP, &temp))
+		return BQ25601_TEMP_SLOW;
+
+	margin = bq->temp_zone == BQ25601_TEMP_STOP ? 20 : 0;
+	if (temp < 0 + margin || temp >= 500 - margin)
+		return BQ25601_TEMP_STOP;
+	margin = bq->temp_zone == BQ25601_TEMP_NORMAL ? 0 : 20;
+	if (temp < 100 + margin || temp >= 450 - margin)
+		return BQ25601_TEMP_SLOW;
+
+	return BQ25601_TEMP_NORMAL;
+}
+
+/* Choose the limits for this port, battery temperature and capacity. */
+static void bq25601_update_policy(struct bq256xx_device *bq)
+{
+	int type = POWER_SUPPLY_USB_TYPE_UNKNOWN, capacity;
+	bool was_allowed = bq25601_charge_allowed(bq);
+	struct bq256xx_init_data *init = &bq->init_data;
+	bool fast;
+
+	bq->temp_zone = bq25601_get_temp_zone(bq);
+
+	mutex_lock(&bq->lock);
+	if (bq->limit_end >= 100)
+		bq->limit_hold = false;
+	else if (!bq25601_read_supply("mt6357-battery", POWER_SUPPLY_PROP_CAPACITY, &capacity)) {
+		if (capacity >= bq->limit_end)
+			bq->limit_hold = true;
+		else if (capacity <= bq->limit_start)
+			bq->limit_hold = false;
+	}
+	mutex_unlock(&bq->lock);
+
+	bq25601_read_supply("mt6357-charger-type", POWER_SUPPLY_PROP_USB_TYPE, &type);
+	fast = type == POWER_SUPPLY_USB_TYPE_DCP || type == POWER_SUPPLY_USB_TYPE_CDP;
+	init->iindpm = fast ? BQ25601_FAST_IINDPM_uA : BQ25601_SLOW_IINDPM_uA;
+	init->ichg = fast && bq->temp_zone == BQ25601_TEMP_NORMAL ?
+		     bq->ichg_fast : min_t(u32, bq->ichg_fast, BQ25601_SLOW_ICHG_uA);
+
+	if (was_allowed != bq25601_charge_allowed(bq))
+		dev_info(bq->dev, "charging %s\n", bq->limit_hold ? "stopped at the limit" :
+			 was_allowed ? "stopped, battery too hot or cold" : "allowed");
+}
+
+/* Kick the chip's watchdog and turn charging on or off as the policy says. */
+static int bq25601_keep_alive(struct bq256xx_device *bq)
+{
+	return regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
+				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG | BQ256XX_WD_RST,
+				 (bq25601_charge_allowed(bq) ? BQ256XX_CHG_CONFIG_MASK : 0) |
+				 BQ256XX_WD_RST);
+}
+
 static int bq25601_start(struct bq256xx_device *bq)
 {
 	int ret;
@@ -1823,9 +2000,7 @@ static int bq25601_start(struct bq256xx_device *bq)
 	if (ret)
 		return ret;
 
-	return regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
-				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG | BQ256XX_WD_RST,
-				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_WD_RST);
+	return bq25601_keep_alive(bq);
 }
 
 static void bq25601_monitor(struct work_struct *work)
@@ -1834,13 +2009,13 @@ static void bq25601_monitor(struct work_struct *work)
 						struct bq256xx_device, monitor);
 	int ret;
 
+	bq25601_update_policy(bq);
 	/* A new input can change IINDPM; a watchdog timeout resets limits. */
 	ret = bq25601_check_limits(bq);
 	if (ret == -ERANGE)
 		ret = bq25601_start(bq);
 	else if (!ret)
-		ret = regmap_write_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
-					BQ256XX_WD_RST | BQ256XX_OTG_CONFIG, BQ256XX_WD_RST);
+		ret = bq25601_keep_alive(bq);
 	if (ret)
 		dev_err_ratelimited(bq->dev, "Charger maintenance failed: %d\n", ret);
 
@@ -1854,6 +2029,7 @@ static int bq25601_pause(struct bq256xx_device *bq)
 	unsigned int ctrl;
 	int ret;
 
+	WRITE_ONCE(bq->paused, true);
 	cancel_delayed_work_sync(&bq->monitor);
 	ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
 				 BQ256XX_CHG_CONFIG_MASK | BQ256XX_OTG_CONFIG, 0);
@@ -1878,6 +2054,12 @@ static void bq25601_stop(void *data)
 		dev_warn(bq->dev, "Could not stop charging\n");
 }
 
+static void bq25601_resume_monitor(struct bq256xx_device *bq)
+{
+	WRITE_ONCE(bq->paused, false);
+	schedule_delayed_work(&bq->monitor, 0);
+}
+
 static int bq256xx_suspend(struct device *dev)
 {
 	struct bq256xx_device *bq = dev_get_drvdata(dev);
@@ -1889,7 +2071,7 @@ static int bq256xx_suspend(struct device *dev)
 	ret = bq25601_pause(bq);
 	if (ret) {
 		bq25601_start(bq);
-		schedule_delayed_work(&bq->monitor, 0);
+		bq25601_resume_monitor(bq);
 	}
 	return ret;
 }
@@ -1899,7 +2081,7 @@ static int bq256xx_resume(struct device *dev)
 	struct bq256xx_device *bq = dev_get_drvdata(dev);
 
 	if (bq->angelican)
-		schedule_delayed_work(&bq->monitor, 0);
+		bq25601_resume_monitor(bq);
 	return 0;
 }
 
@@ -1913,15 +2095,39 @@ static void bq256xx_shutdown(struct i2c_client *client)
 		bq25601_stop(bq);
 }
 
+/* Do not leave the old limits on a new port until the next period. */
+static int bq25601_psy_notifier(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct bq256xx_device *bq = container_of(nb, struct bq256xx_device, psy_nb);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED && !READ_ONCE(bq->paused) &&
+	    !strcmp(psy->desc->name, "mt6357-charger-type"))
+		mod_delayed_work(system_percpu_wq, &bq->monitor, 0);
+
+	return NOTIFY_OK;
+}
+
+static void bq25601_unregister_notifier(void *data)
+{
+	struct bq256xx_device *bq = data;
+
+	power_supply_unreg_notifier(&bq->psy_nb);
+}
+
 static int bq25601_monitor_init(struct bq256xx_device *bq)
 {
-	const struct bq256xx_init_data *init = &bq->init_data;
+	struct bq256xx_init_data *init = &bq->init_data;
 	int ret;
 
-	if (bq->watchdog_timer != 80000 || init->iindpm != 500000 ||
-	    init->vindpm != 4500000 || init->ichg > 480000 ||
+	if (bq->watchdog_timer != 80000 || init->iindpm != BQ25601_SLOW_IINDPM_uA ||
+	    init->vindpm != 4500000 || init->ichg > 1500000 ||
 	    init->vbatreg > 4400000 || init->iprechg > 180000 || init->iterm > 240000)
 		return -EINVAL;
+
+	bq->ichg_fast = init->ichg;
+	init->ichg = min_t(u32, init->ichg, BQ25601_SLOW_ICHG_uA);
+	bq->temp_zone = BQ25601_TEMP_SLOW;
 
 	INIT_DELAYED_WORK(&bq->monitor, bq25601_monitor);
 	ret = devm_add_action_or_reset(bq->dev, bq25601_stop, bq);
@@ -1933,7 +2139,13 @@ static int bq25601_monitor_init(struct bq256xx_device *bq)
 		return ret;
 
 	schedule_delayed_work(&bq->monitor, 0);
-	return 0;
+
+	bq->psy_nb.notifier_call = bq25601_psy_notifier;
+	ret = power_supply_reg_notifier(&bq->psy_nb);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(bq->dev, bq25601_unregister_notifier, bq);
 }
 
 static int bq256xx_parse_dt(struct bq256xx_device *bq,
