@@ -150,8 +150,12 @@ static int copy_inline_to_page(struct btrfs_inode *inode,
 	 *
 	 * So what's in the range [500, 4095] corresponds to zeroes.
 	 */
-	if (datal < block_size)
-		folio_zero_range(folio, datal, block_size - datal);
+	if (datal < block_size) {
+		const size_t foffset = offset_in_folio(folio, file_offset) + datal;
+		const size_t zero_len = round_up(foffset, block_size) - foffset;
+
+		folio_zero_range(folio, foffset, zero_len);
+	}
 
 	btrfs_folio_set_uptodate(fs_info, folio, file_offset, block_size);
 	btrfs_folio_set_dirty(fs_info, folio, file_offset, block_size);
@@ -964,13 +968,19 @@ loff_t btrfs_remap_file_range(struct file *src_file, loff_t off,
 	/*
 	 * Optimistically write out the src inode before taking locks.
 	 * Consistency is properly ensured by the btrfs_wait_ordered_range()
-	 * inside btrfs_remap_file_range_prep().
+	 * inside btrfs_remap_file_range_prep(). This optimization causes
+	 * redundant writeback if there is a concurrent writer to the src file
+	 * so try to catch anyone holding the file open for writes and skip
+	 * the optimization in that case.
 	 */
 	wb_start = ALIGN_DOWN(off, src_inode->root->fs_info->sectorsize);
 	wb_len = calc_remap_wb_len(src_inode, off, len, remap_flags);
-	ret = btrfs_wait_ordered_range(src_inode, wb_start, wb_len);
-	if (ret < 0)
-		return ret;
+	if (!inode_is_open_for_write(&src_inode->vfs_inode) &&
+	    !mapping_writably_mapped(src_inode->vfs_inode.i_mapping)) {
+		ret = btrfs_wait_ordered_range(src_inode, wb_start, wb_len);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (same_inode) {
 		btrfs_inode_lock(src_inode, BTRFS_ILOCK_MMAP);
