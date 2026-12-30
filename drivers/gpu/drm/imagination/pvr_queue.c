@@ -528,6 +528,10 @@ pvr_queue_get_paired_frag_job_dep(struct pvr_job *job)
 	if (!frag_job)
 		return NULL;
 
+	/* Keep the fragment jobs in the order they were queued in. */
+	if (job->order_fence && !dma_fence_is_signaled(job->order_fence))
+		return dma_fence_get(job->order_fence);
+
 	/* Have the geometry job wait on the paired fragment job's dependencies as well. */
 	xa_for_each(&frag_job->base.dependencies, index, f) {
 		/* Skip already signaled fences. */

@@ -32,6 +32,7 @@ static void pvr_job_release(struct kref *kref)
 
 	WARN_ON(job->paired_job);
 
+	dma_fence_put(job->order_fence);
 	pvr_queue_job_cleanup(job);
 	pvr_job_release_pm_ref(job);
 
@@ -656,14 +657,8 @@ pvr_jobs_link_geom_frag(struct pvr_job_data *job_data, u32 *job_count)
 							   frag_job->type);
 		f = get_last_queued_job_scheduled_fence(frag_queue, job_data,
 							i);
-		if (f) {
-			int err = drm_sched_job_add_dependency(&geom_job->base,
-							       f);
-			if (err) {
-				*job_count = i;
-				return err;
-			}
-		}
+		dma_fence_put(geom_job->order_fence);
+		geom_job->order_fence = f;
 
 		/* The KCCB slot will be reserved by the geometry job, so we can
 		 * drop the KCCB fence on the fragment job.

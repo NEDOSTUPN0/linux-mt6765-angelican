@@ -63,6 +63,16 @@ struct pvr_job {
 	/** @done_fence: Fence to signal when the job is done. */
 	struct dma_fence *done_fence;
 
+	/**
+	 * @order_fence: Scheduled fence of the last fragment job queued before
+	 * the fragment job paired to this geometry job.
+	 *
+	 * This only orders the submission to the fragment queue. It must not be
+	 * added to the dependencies of the job, as these become a wait for the
+	 * completion of the other job once they are passed to the firmware.
+	 */
+	struct dma_fence *order_fence;
+
 	/** @pvr_dev: Device pointer. */
 	struct pvr_device *pvr_dev;
 
