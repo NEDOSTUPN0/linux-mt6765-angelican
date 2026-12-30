@@ -357,6 +357,20 @@ hwrt_init_common_fw_structure(struct pvr_file *pvr_file,
 	return err;
 }
 
+/*
+ * The firmware counts the active render targets itself, but takes their
+ * indices from this array and never writes it.
+ */
+static void
+hwrt_srtc_init(void *cpu_ptr, void *priv)
+{
+	const u32 max_rts = *(const u32 *)priv;
+	u32 *srtc = cpu_ptr;
+
+	for (u32 i = 0; i < max_rts; i++)
+		srtc[i] = i;
+}
+
 static void
 hwrt_fw_data_init(void *cpu_ptr, void *priv)
 {
@@ -404,7 +418,7 @@ hwrt_data_init_fw_structure(struct pvr_file *pvr_file,
 	if (args->layers > 1) {
 		err = pvr_fw_object_create(pvr_dev, args->layers * SRTC_ENTRY_SIZE,
 					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
-					   NULL, NULL, &hwrt_data->srtc_obj);
+					   hwrt_srtc_init, &hwrt->max_rts, &hwrt_data->srtc_obj);
 		if (err)
 			return err;
 		pvr_fw_object_get_fw_addr(hwrt_data->srtc_obj,

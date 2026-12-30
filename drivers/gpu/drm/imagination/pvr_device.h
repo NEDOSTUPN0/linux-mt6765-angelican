@@ -189,6 +189,12 @@ struct pvr_device {
 	 */
 	struct pvr_vm_context *kernel_vm_ctx;
 
+	/**
+	 * @fw_resets_rta: %true if the firmware goes back to the first layer of a
+	 * render target array when it has rendered the last one.
+	 */
+	bool fw_resets_rta;
+
 	/** @fw_dev: Firmware related data. */
 	struct pvr_fw_device fw_dev;
 

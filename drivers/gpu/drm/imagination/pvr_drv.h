@@ -13,10 +13,13 @@
 /*
  * Driver interface version:
  *  - 1.0: Initial interface
+ *    - 1.0.1: Render target arrays work with a single geometry job that isn't
+ *      flagged as the last one. Only reported if the firmware supports it.
  */
 #define PVR_DRIVER_MAJOR 1
 #define PVR_DRIVER_MINOR 0
 #define PVR_DRIVER_PATCHLEVEL 0
+#define PVR_DRIVER_PATCHLEVEL_RTA 1
 
 int pvr_get_uobj(u64 usr_ptr, u32 usr_size, u32 min_size, u32 obj_size, void *out);
 int pvr_set_uobj(u64 usr_ptr, u32 usr_size, u32 min_size, u32 obj_size, const void *in);

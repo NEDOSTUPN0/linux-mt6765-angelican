@@ -8,7 +8,9 @@
 #include "pvr_rogue_mips.h"
 #include "pvr_vm_mips.h"
 
+#include <linux/array_size.h>
 #include <linux/err.h>
+#include <linux/string.h>
 #include <linux/types.h>
 
 #define ROGUE_FW_HEAP_MIPS_BASE 0xC0000000
@@ -27,6 +29,99 @@ static void
 pvr_mips_fini(struct pvr_device *pvr_dev)
 {
 	pvr_vm_mips_fini(pvr_dev);
+}
+
+struct pvr_mips_fw_fixup {
+	/* Offset from the start of the patched code. */
+	u32 offset;
+	u32 size;
+	u8 old[12];
+	u8 new[12];
+};
+
+/*
+ * When all layers of a render target array have been rendered, the 1.13
+ * firmware only starts over with the first layer if a geometry job flagged as
+ * the last one follows. Layered rendering doesn't work with this flag on
+ * GE8320, and after a partial render there is no such job in any case, so the
+ * first layer would be skipped from then on.
+ *
+ * At this point the firmware clears the number of the current render target
+ * after partial renders. Make it clear the number and the index that follows it
+ * in &struct rogue_fwif_rta_ctl after every render.
+ */
+static const struct pvr_mips_fw_fixup pvr_mips_fw_rta_fixups[] = {
+	{
+		.offset = 0,
+		.size = 12,
+		.old = {
+			0x5c, 0xfc, 0xc0, 0xeb,		/* lw     $2, -0x1440($gp) */
+			0xf1, 0x40, 0x69, 0x00,		/* beqzc  $17, not_partial */
+			0x10, 0xf8, 0xd0, 0x00,		/* sw     $zero, 0xd0($16) */
+		},
+		.new = {
+			0x00, 0xed, 0x80, 0xed,		/* li16   $2, 0; li16 $3, 0 */
+			0x50, 0x20, 0xd0, 0x90,		/* swp    $2, 0xd0($16) */
+			0xf1, 0x40, 0x67, 0x00,		/* beqzc  $17, not_partial */
+		},
+	},
+	/* The two jumps to the second instruction have to go to the first one. */
+	{
+		.offset = 0x1ce,
+		.size = 2,
+		.old = { 0x1a, 0xcf },			/* b16 */
+		.new = { 0x18, 0xcf },
+	},
+	{
+		.offset = 0x264,
+		.size = 4,
+		.old = { 0xe5, 0x40, 0xce, 0xfe },	/* beqzc  $5 */
+		.new = { 0xe5, 0x40, 0xcc, 0xfe },
+	},
+};
+
+static bool
+pvr_mips_fw_fixups_match(const u8 *code)
+{
+	for (u32 i = 0; i < ARRAY_SIZE(pvr_mips_fw_rta_fixups); i++) {
+		const struct pvr_mips_fw_fixup *fixup = &pvr_mips_fw_rta_fixups[i];
+
+		if (memcmp(code + fixup->offset, fixup->old, fixup->size))
+			return false;
+	}
+
+	return true;
+}
+
+static void
+pvr_mips_fw_fixup_rta(struct pvr_device *pvr_dev, u8 *fw_code_ptr)
+{
+	const u32 code_size = pvr_dev->fw_dev.mem.code_alloc_size;
+	const struct pvr_mips_fw_fixup *last =
+		&pvr_mips_fw_rta_fixups[ARRAY_SIZE(pvr_mips_fw_rta_fixups) - 1];
+	u8 *code = NULL;
+
+	for (u32 pos = 0; pos + last->offset + last->size <= code_size; pos += 2) {
+		if (!pvr_mips_fw_fixups_match(fw_code_ptr + pos))
+			continue;
+
+		/* It has to be unique to be sure that it's the right place. */
+		if (code)
+			return;
+
+		code = fw_code_ptr + pos;
+	}
+
+	if (!code)
+		return;
+
+	for (u32 i = 0; i < ARRAY_SIZE(pvr_mips_fw_rta_fixups); i++) {
+		const struct pvr_mips_fw_fixup *fixup = &pvr_mips_fw_rta_fixups[i];
+
+		memcpy(code + fixup->offset, fixup->new, fixup->size);
+	}
+
+	pvr_dev->fw_resets_rta = true;
 }
 
 static int
@@ -48,6 +143,8 @@ pvr_mips_fw_process(struct pvr_device *pvr_dev, const u8 *fw,
 						fw_core_code_ptr, fw_core_data_ptr);
 	if (err)
 		return err;
+
+	pvr_mips_fw_fixup_rta(pvr_dev, fw_code_ptr);
 
 	boot_code_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_BOOT_CODE);
 	boot_data_entry = pvr_fw_find_layout_entry(pvr_dev, MIPS_BOOT_DATA);

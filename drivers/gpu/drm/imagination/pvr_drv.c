@@ -1439,6 +1439,9 @@ pvr_probe(struct platform_device *plat_dev)
 	if (err)
 		goto err_watchdog_fini;
 
+	if (pvr_dev->fw_resets_rta)
+		pvr_drm_driver.patchlevel = PVR_DRIVER_PATCHLEVEL_RTA;
+
 	err = drm_dev_register(drm_dev, 0);
 	if (err)
 		goto err_device_fini;
