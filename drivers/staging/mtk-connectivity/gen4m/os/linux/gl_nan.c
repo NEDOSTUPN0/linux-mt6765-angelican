@@ -158,7 +158,9 @@ const struct net_device_ops nan_netdev_ops = {
 	.ndo_stop = nanStop,
 	.ndo_set_rx_mode = nanSetMulticastList,
 	.ndo_get_stats = nanGetStats,
+#if KERNEL_VERSION(7, 4, 0) > LINUX_VERSION_CODE
 	.ndo_do_ioctl = nanDoIOCTL,
+#endif
 	.ndo_start_xmit = nanHardStartXmit,
 	.ndo_select_queue = wlanSelectQueue,
 	.ndo_init = nanInit,

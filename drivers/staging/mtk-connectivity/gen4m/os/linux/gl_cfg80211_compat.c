@@ -23,36 +23,48 @@
 
 #if KERNEL_VERSION(6, 1, 0) <= CFG80211_VERSION_CODE
 int mtk_cfg_op_add_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr, struct key_params *params)
 {
 	struct net_device *ndev;
 
 	MTK_CFG_GET_NDEV(ndev, dev);
-	return mtk_cfg_add_key(wiphy, ndev, key_index, pairwise, mac_addr,
+	if (!MTK_CFG_KEY_SUPPORTED(type))
+		return -EOPNOTSUPP;
+	return mtk_cfg_add_key(wiphy, ndev, key_index,
+			       MTK_CFG_KEY_PAIRWISE(type), mac_addr,
 			       params);
 }
 
 int mtk_cfg_op_get_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr, void *cookie,
 		       void (*callback)(void *cookie, struct key_params *))
 {
 	struct net_device *ndev;
 
 	MTK_CFG_GET_NDEV(ndev, dev);
-	return mtk_cfg_get_key(wiphy, ndev, key_index, pairwise, mac_addr,
+	if (!MTK_CFG_KEY_SUPPORTED(type))
+		return -EOPNOTSUPP;
+	return mtk_cfg_get_key(wiphy, ndev, key_index,
+			       MTK_CFG_KEY_PAIRWISE(type), mac_addr,
 			       cookie, callback);
 }
 
 int mtk_cfg_op_del_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr)
 {
 	struct net_device *ndev;
 
 	MTK_CFG_GET_NDEV(ndev, dev);
-	return mtk_cfg_del_key(wiphy, ndev, key_index, pairwise, mac_addr);
+	if (!MTK_CFG_KEY_SUPPORTED(type))
+		return -EOPNOTSUPP;
+	return mtk_cfg_del_key(wiphy, ndev, key_index,
+			       MTK_CFG_KEY_PAIRWISE(type), mac_addr);
 }
 
 int mtk_cfg_op_set_default_key(struct wiphy *wiphy, struct net_device *ndev,

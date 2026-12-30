@@ -46,17 +46,34 @@
 #define MTK_CFG_STA_DEV_T		struct net_device *
 #endif
 
+/*
+ * The key ops take the nl80211 key type instead of "pairwise" since 7.4.
+ * The firmware has no beacon protection for the client side (CIGTK).
+ */
+#if KERNEL_VERSION(7, 4, 0) <= CFG80211_VERSION_CODE
+#define MTK_CFG_KEY_TYPE_T		enum nl80211_key_type
+#define MTK_CFG_KEY_PAIRWISE(type)	((type) == NL80211_KEYTYPE_PAIRWISE)
+#define MTK_CFG_KEY_SUPPORTED(type)	((type) != NL80211_KEYTYPE_CIGTK)
+#else
+#define MTK_CFG_KEY_TYPE_T		bool
+#define MTK_CFG_KEY_PAIRWISE(type)	(type)
+#define MTK_CFG_KEY_SUPPORTED(type)	true
+#endif
+
 /* key ops: link_id (6.1), then wireless_dev for all but set_default_key */
 #if KERNEL_VERSION(6, 1, 0) <= CFG80211_VERSION_CODE
 int mtk_cfg_op_add_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr, struct key_params *params);
 int mtk_cfg_op_get_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr, void *cookie,
 		       void (*callback)(void *cookie, struct key_params *));
 int mtk_cfg_op_del_key(struct wiphy *wiphy, MTK_CFG_STA_DEV_T dev,
-		       int link_id, u8 key_index, bool pairwise,
+		       int link_id, u8 key_index,
+		       MTK_CFG_KEY_TYPE_T type,
 		       const u8 *mac_addr);
 int mtk_cfg_op_set_default_key(struct wiphy *wiphy, struct net_device *ndev,
 			       int link_id, u8 key_index, bool unicast,
